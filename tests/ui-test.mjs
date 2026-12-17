@@ -103,10 +103,12 @@ async function run() {
     "/src/modules/browser/browser.js",
     "/src/modules/desktop/desktop.js",
     "/src/modules/files/files.js",
+    "/src/modules/firewall/firewall.js",
     "/src/modules/inspector/inspector.js",
     "/src/modules/logs/logs.js",
     "/src/modules/media/media.js",
     "/src/modules/monitor/monitor.js",
+    "/src/modules/nginx/nginx.js",
     "/src/modules/projects/projects.js",
     "/src/modules/terminal/terminal.js",
   ];
@@ -171,6 +173,12 @@ async function run() {
   assert("Project E2E: Terminal cd to project folder", termProj.status === 200 && termProj.data.cwd === "/__ui_e2e_proj" && termProj.data.stdout.includes("index.html"));
 
   await jsonReq("/api/delete", { path: "/__ui_e2e_proj" });
+
+  // 8. UFW & Nginx Endpoints
+  const ufwSt = await jsonReq("/api/ufw/status");
+  assert("API /api/ufw/status", ufwSt.status === 200 && typeof ufwSt.data.installed === "boolean");
+  const ngxSt = await jsonReq("/api/nginx/status");
+  assert("API /api/nginx/status", ngxSt.status === 200 && typeof ngxSt.data.installed === "boolean");
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

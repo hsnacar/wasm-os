@@ -19,6 +19,8 @@ import { loadSysInfo, loadLiveMetrics, loadDiagnostics } from "../monitor/monito
 import { loadListeningPorts } from "../browser/browser.js";
 import { syncAccountTermCwd } from "../terminal/terminal.js";
 import { renderDesktopProjects } from "../projects/projects.js";
+import { checkNginxAvailability } from "../nginx/nginx.js";
+import { refreshUfw } from "../firewall/firewall.js";
 
 let pendingSwitchAccount = null;
 
@@ -246,6 +248,8 @@ async function applyAccountSwitch(acc) {
   await loadListeningPorts();
   syncAccountTermCwd();
   renderDesktopProjects();
+  checkNginxAvailability();
+  if (document.getElementById("win-ufw")?.style.display !== "none") refreshUfw();
   runtime.fileManagers.forEach((fm) => fm.refresh());
   if (document.getElementById("win-monitor").style.display !== "none") {
     loadDiagnostics();

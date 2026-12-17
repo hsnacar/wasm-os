@@ -24,6 +24,9 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/creack/pty"
+	"github.com/gorilla/websocket"
 )
 
 var workspaceRoot string
@@ -1263,6 +1266,102 @@ func handleTermComplete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"matches": matches})
 }
 
+var termUpgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool { return true },
+}
+
+func handleTermWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := termUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	cwdRel := r.URL.Query().Get("cwd")
+	if cwdRel == "" {
+		cwdRel = "/"
+	}
+	dir, err := safePath(cwdRel)
+	if err != nil {
+		dir = workspaceRoot
+	}
+	if _, err := os.Stat(dir); err != nil {
+		dir = workspaceRoot
+	}
+
+	shell := "/bin/zsh"
+	if _, err := os.Stat(shell); err != nil {
+		shell = "/bin/sh"
+	}
+	cmd := exec.Command(shell)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"TERM=xterm-256color",
+		"HOME=/root",
+		"PROMPT=%F{cyan}%~%f %F{green}➜%f ",
+		"PS1=%~ ➜ ",
+	)
+
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
+	if err != nil {
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("\r\nPTY start error: "+err.Error()+"\r\n"))
+		return
+	}
+	defer func() {
+		_ = ptmx.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	}()
+
+	var wsMu sync.Mutex
+	done := make(chan struct{})
+
+	// PTY -> WebSocket
+	go func() {
+		defer close(done)
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := ptmx.Read(buf)
+			if n > 0 {
+				wsMu.Lock()
+				werr := conn.WriteMessage(websocket.BinaryMessage, buf[:n])
+				wsMu.Unlock()
+				if werr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	// WebSocket -> PTY
+	for {
+		msgType, data, rerr := conn.ReadMessage()
+		if rerr != nil {
+			break
+		}
+		if msgType == websocket.TextMessage && len(data) > 0 && data[0] == '{' {
+			var ctrl struct {
+				Type string `json:"type"`
+				Cols uint16 `json:"cols"`
+				Rows uint16 `json:"rows"`
+			}
+			if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols > 0 && ctrl.Rows > 0 {
+				_ = pty.Setsize(ptmx, &pty.Winsize{Cols: ctrl.Cols, Rows: ctrl.Rows})
+				continue
+			}
+		}
+		if _, werr := ptmx.Write(data); werr != nil {
+			break
+		}
+	}
+	<-done
+}
+
 // ============================================================
 // MCP (Model Context Protocol) JSON-RPC 2.0 Server (/mcp)
 // ============================================================
@@ -1667,6 +1766,335 @@ func seedWorkspace() {
 	}
 }
 
+// ============================================================
+// UFW Firewall Management
+// ============================================================
+func runCmdOut(timeout time.Duration, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	return strings.TrimSpace(buf.String()), err
+}
+
+func handleUfwStatus(w http.ResponseWriter, r *http.Request) {
+	if _, err := exec.LookPath("ufw"); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"installed": false, "active": false, "rules": []any{}})
+		return
+	}
+	out, err := runCmdOut(5*time.Second, "ufw", "status", "numbered")
+	if err != nil && out == "" {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	active := false
+	var rules []map[string]any
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Status:") {
+			active = strings.Contains(strings.ToLower(trimmed), "active") && !strings.Contains(strings.ToLower(trimmed), "inactive")
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			closeIdx := strings.Index(trimmed, "]")
+			if closeIdx > 1 {
+				numStr := strings.TrimSpace(trimmed[1:closeIdx])
+				num, nerr := strconv.Atoi(numStr)
+				if nerr == nil {
+					rest := strings.TrimSpace(trimmed[closeIdx+1:])
+					rules = append(rules, map[string]any{
+						"num":  num,
+						"rule": rest,
+					})
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installed": true,
+		"active":    active,
+		"raw":       out,
+		"rules":     rules,
+	})
+}
+
+func isValidUfwTarget(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, ch := range s {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == ':' || ch == '/' || ch == '-' || ch == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func handleUfwRule(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Action string `json:"action"` // allow, deny, limit
+		Target string `json:"target"` // e.g. 80/tcp, 3000, 1.2.3.4
+		From   string `json:"from"`   // optional IP/CIDR
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Action != "allow" && req.Action != "deny" && req.Action != "limit" {
+		writeErr(w, http.StatusBadRequest, "invalid action (allow/deny/limit)")
+		return
+	}
+	if !isValidUfwTarget(req.Target) {
+		writeErr(w, http.StatusBadRequest, "invalid port or target")
+		return
+	}
+	args := []string{req.Action}
+	if req.From != "" {
+		if !isValidUfwTarget(req.From) {
+			writeErr(w, http.StatusBadRequest, "invalid source IP")
+			return
+		}
+		args = append(args, "from", req.From, "to", "any", "port", req.Target)
+	} else {
+		args = append(args, req.Target)
+	}
+	out, err := runCmdOut(5*time.Second, "ufw", args...)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, out)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func handleUfwDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Num int `json:"num"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Num <= 0 {
+		writeErr(w, http.StatusBadRequest, "valid rule number required")
+		return
+	}
+	out, err := runCmdOut(5*time.Second, "ufw", "--force", "delete", strconv.Itoa(req.Num))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, out)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func handleUfwToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Enable bool `json:"enable"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	var out string
+	var err error
+	if req.Enable {
+		out, err = runCmdOut(5*time.Second, "ufw", "--force", "enable")
+	} else {
+		out, err = runCmdOut(5*time.Second, "ufw", "disable")
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, out)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func handleUfwLogs(w http.ResponseWriter, r *http.Request) {
+	if data, err := os.ReadFile("/var/log/ufw.log"); err == nil {
+		lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+		if len(lines) > 150 {
+			lines = lines[len(lines)-150:]
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"source": "/var/log/ufw.log", "lines": lines})
+		return
+	}
+	out, err := runCmdOut(5*time.Second, "journalctl", "-k", "-n", "150", "--no-pager")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"source": "unavailable", "lines": []string{}})
+		return
+	}
+	var filtered []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "UFW") {
+			filtered = append(filtered, l)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"source": "journalctl -k", "lines": filtered})
+}
+
+// ============================================================
+// Nginx Management
+// ============================================================
+func isNginxConfPath(p string) (string, bool) {
+	clean := filepath.Clean(p)
+	if !strings.HasPrefix(clean, "/etc/nginx/") && clean != "/etc/nginx/nginx.conf" {
+		return "", false
+	}
+	return clean, true
+}
+
+func handleNginxStatus(w http.ResponseWriter, r *http.Request) {
+	nginxBin, err := exec.LookPath("nginx")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"installed": false})
+		return
+	}
+	verOut, _ := runCmdOut(3*time.Second, nginxBin, "-v")
+	activeOut, _ := runCmdOut(3*time.Second, "systemctl", "is-active", "nginx")
+	active := activeOut == "active"
+	if !active {
+		if pg, perr := runCmdOut(2*time.Second, "pgrep", "-x", "nginx"); perr == nil && pg != "" {
+			active = true
+		}
+	}
+
+	enabledSet := map[string]bool{}
+	if ents, eerr := os.ReadDir("/etc/nginx/sites-enabled"); eerr == nil {
+		for _, e := range ents {
+			enabledSet[e.Name()] = true
+		}
+	}
+
+	var sites []map[string]any
+	if _, serr := os.Stat("/etc/nginx/nginx.conf"); serr == nil {
+		sites = append(sites, map[string]any{
+			"name":    "nginx.conf",
+			"path":    "/etc/nginx/nginx.conf",
+			"enabled": true,
+		})
+	}
+	for _, dir := range []string{"/etc/nginx/sites-available", "/etc/nginx/conf.d", "/etc/nginx/http.d"} {
+		ents, derr := os.ReadDir(dir)
+		if derr != nil {
+			continue
+		}
+		for _, e := range ents {
+			if e.IsDir() {
+				continue
+			}
+			isEnabled := dir == "/etc/nginx/conf.d" || dir == "/etc/nginx/http.d" || enabledSet[e.Name()]
+			sites = append(sites, map[string]any{
+				"name":    e.Name(),
+				"path":    filepath.Join(dir, e.Name()),
+				"enabled": isEnabled,
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"installed": true,
+		"active":    active,
+		"version":   verOut,
+		"sites":     sites,
+	})
+}
+
+func handleNginxSite(w http.ResponseWriter, r *http.Request) {
+	p, ok := isNginxConfPath(r.URL.Query().Get("path"))
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid nginx config path")
+		return
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": p, "content": string(data)})
+}
+
+func handleNginxSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	p, ok := isNginxConfPath(req.Path)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid nginx config path")
+		return
+	}
+	prev, hadPrev := os.ReadFile(p)
+	if err := os.WriteFile(p, []byte(req.Content), 0644); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	testOut, testErr := runCmdOut(5*time.Second, "nginx", "-t")
+	if testErr != nil {
+		if hadPrev == nil {
+			_ = os.WriteFile(p, prev, 0644)
+		}
+		writeErr(w, http.StatusBadRequest, "nginx -t failed (reverted):\n"+testOut)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "test": testOut})
+}
+
+func handleNginxReload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if out, err := runCmdOut(5*time.Second, "nginx", "-t"); err != nil {
+		writeErr(w, http.StatusBadRequest, out)
+		return
+	}
+	out, err := runCmdOut(5*time.Second, "systemctl", "reload", "nginx")
+	if err != nil {
+		out, err = runCmdOut(5*time.Second, "nginx", "-s", "reload")
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, out)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func handleNginxLogs(w http.ResponseWriter, r *http.Request) {
+	logType := r.URL.Query().Get("type")
+	logPath := "/var/log/nginx/error.log"
+	if logType == "access" {
+		logPath = "/var/log/nginx/access.log"
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"source": logPath, "lines": []string{"Log dosyası okunamadı: " + err.Error()}})
+		return
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) > 150 {
+		lines = lines[len(lines)-150:]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"source": logPath, "lines": lines})
+}
+
 func main() {
 	workspaceRoot = os.Getenv("WORKSPACE_DIR")
 	if workspaceRoot == "" {
@@ -1708,6 +2136,17 @@ func main() {
 	mux.HandleFunc("/api/file", handleFile)
 	mux.HandleFunc("/api/term/exec", handleTermExec)
 	mux.HandleFunc("/api/term/complete", handleTermComplete)
+	mux.HandleFunc("/api/term/ws", handleTermWS)
+	mux.HandleFunc("/api/ufw/status", handleUfwStatus)
+	mux.HandleFunc("/api/ufw/rule", handleUfwRule)
+	mux.HandleFunc("/api/ufw/delete", handleUfwDelete)
+	mux.HandleFunc("/api/ufw/toggle", handleUfwToggle)
+	mux.HandleFunc("/api/ufw/logs", handleUfwLogs)
+	mux.HandleFunc("/api/nginx/status", handleNginxStatus)
+	mux.HandleFunc("/api/nginx/site", handleNginxSite)
+	mux.HandleFunc("/api/nginx/save", handleNginxSave)
+	mux.HandleFunc("/api/nginx/reload", handleNginxReload)
+	mux.HandleFunc("/api/nginx/logs", handleNginxLogs)
 	mux.HandleFunc("/api/profile/state", handleProfileState)
 	mux.HandleFunc("/api/bundle/export", handleBundleExport)
 	mux.HandleFunc("/api/bundle/import", handleBundleImport)

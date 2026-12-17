@@ -12,6 +12,127 @@ import { openWindow } from "../../core/windowManager.js";
 let currentFileBytes = null;
 let currentFilePath = null;
 let currentTab = "text";
+let cmEditor = null;
+
+function detectCodeMirrorMode(path) {
+  const ext = (path || "").split(".").pop().toLowerCase();
+  const map = {
+    html: "htmlmixed",
+    htm: "htmlmixed",
+    xml: "xml",
+    svg: "xml",
+    js: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
+    ts: "javascript",
+    json: { name: "javascript", json: true },
+    css: "css",
+    scss: "css",
+    sh: "shell",
+    bash: "shell",
+    zsh: "shell",
+    env: "shell",
+    conf: "shell",
+    yml: "yaml",
+    yaml: "yaml",
+    go: "go",
+    rs: "rust",
+    py: "python",
+    md: "markdown",
+    sql: "sql",
+  };
+  return map[ext] || null;
+}
+
+function detectPrettierParser(path) {
+  const ext = (path || "").split(".").pop().toLowerCase();
+  const map = {
+    html: "html",
+    htm: "html",
+    svg: "html",
+    css: "css",
+    scss: "scss",
+    js: "babel",
+    mjs: "babel",
+    cjs: "babel",
+    jsx: "babel",
+    json: "json",
+    yml: "yaml",
+    yaml: "yaml",
+    md: "markdown",
+  };
+  return map[ext] || null;
+}
+
+function formatCurrentCode() {
+  const parser = detectPrettierParser(currentFilePath);
+  if (!parser) return;
+  try {
+    let formatted;
+    if (window.prettier && window.prettierPlugins) {
+      formatted = window.prettier.format(getEditorValue(), {
+        parser,
+        plugins: Object.values(window.prettierPlugins),
+        tabWidth: 2,
+      });
+    } else if (parser === "json") {
+      formatted = JSON.stringify(JSON.parse(getEditorValue()), null, 2);
+    } else {
+      return;
+    }
+    setEditorValue(formatted);
+    updateEditorGutterAndCursor();
+  } catch (err) {
+    document.getElementById("editor-dirty-state").textContent = `Format: ${err.message.split("\n")[0]}`;
+    document.getElementById("editor-dirty-state").style.color = "#f85149";
+  }
+}
+
+function getEditorValue() {
+  return cmEditor ? cmEditor.getValue() : document.getElementById("file-editor").value;
+}
+
+function setEditorValue(val) {
+  document.getElementById("file-editor").value = val;
+  if (cmEditor && cmEditor.getValue() !== val) {
+    cmEditor.setValue(val);
+  }
+}
+
+function ensureCodeMirror() {
+  if (cmEditor || !window.CodeMirror) return;
+  const textarea = document.getElementById("file-editor");
+  document.getElementById("editor-gutter").style.display = "none";
+  cmEditor = window.CodeMirror.fromTextArea(textarea, {
+    theme: "material-darker",
+    lineNumbers: true,
+    matchBrackets: true,
+    indentUnit: 2,
+    tabSize: 2,
+    indentWithTabs: false,
+    extraKeys: {
+      "Ctrl-S": () => saveCurrentFile(),
+      "Cmd-S": () => saveCurrentFile(),
+      "Ctrl-F": () => {
+        document.getElementById("inspector-search-bar").style.display = "flex";
+        document.getElementById("btn-insp-search").classList.add("active");
+        document.getElementById("wasm-search-input").focus();
+      },
+      "Cmd-F": () => {
+        document.getElementById("inspector-search-bar").style.display = "flex";
+        document.getElementById("btn-insp-search").classList.add("active");
+        document.getElementById("wasm-search-input").focus();
+      },
+      "Shift-Alt-F": () => formatCurrentCode(),
+      Tab: (cm) => cm.replaceSelection("  ", "end"),
+    },
+  });
+  cmEditor.on("change", () => {
+    textarea.value = cmEditor.getValue();
+    updateEditorGutterAndCursor();
+  });
+  cmEditor.on("cursorActivity", updateEditorGutterAndCursor);
+}
 
 export function initInspectorModule() {
   const toolbar = createToolbar({
@@ -24,6 +145,7 @@ export function initInspectorModule() {
         items: [
           { type: "button", className: "tab active", text: "Metin", i18n: "tabText", dataset: { tab: "text" } },
           { type: "button", className: "tab", text: "Düzenle", i18n: "tabEdit", dataset: { tab: "edit" } },
+          { type: "button", id: "tab-md-preview", className: "tab", text: "Önizleme", i18n: "tabPreview", hidden: true, dataset: { tab: "preview" } },
           { type: "button", className: "tab", text: "Diff", dataset: { tab: "diff" } },
           { type: "button", className: "tab", text: "Hex", i18n: "tabHex", dataset: { tab: "hex" } },
         ],
@@ -81,6 +203,7 @@ export function initInspectorModule() {
       </div>
 
       <pre id="file-viewer" class="code-viewer"></pre>
+      <div id="md-preview" class="md-preview" style="display:none;"></div>
       <div id="editor-wrap" class="editor-wrap" style="display:none;">
         <pre id="editor-gutter" class="editor-gutter">1</pre>
         <textarea id="file-editor" class="code-editor" spellcheck="false"></textarea>
@@ -156,22 +279,13 @@ function bindInspectorEvents() {
 
   document.getElementById("btn-save-file").onclick = saveCurrentFile;
 
-  document.getElementById("btn-format-json").onclick = () => {
-    try {
-      const parsed = JSON.parse(editor.value);
-      editor.value = JSON.stringify(parsed, null, 2);
-      updateEditorGutterAndCursor();
-    } catch (err) {
-      document.getElementById("editor-dirty-state").textContent = `JSON: ${err.message}`;
-      document.getElementById("editor-dirty-state").style.color = "#f85149";
-    }
-  };
+  document.getElementById("btn-format-json").onclick = formatCurrentCode;
 
   document.getElementById("btn-replace-all").onclick = () => {
     const findStr = document.getElementById("wasm-search-input").value;
     const repStr = document.getElementById("wasm-replace-input").value;
     if (!findStr) return;
-    editor.value = editor.value.split(findStr).join(repStr);
+    setEditorValue(getEditorValue().split(findStr).join(repStr));
     updateEditorGutterAndCursor();
   };
 
@@ -215,7 +329,10 @@ export async function inspectFile(path) {
   document.getElementById("meta-time").textContent = `${elapsed} ms`;
   document.getElementById("meta-sha").textContent = meta.sha256;
 
-  setTab(meta.isUtf8 ? "text" : "hex");
+  const isMd = /\.(md|markdown)$/i.test(path);
+  document.getElementById("tab-md-preview").style.display = isMd ? "inline-block" : "none";
+
+  setTab(isMd ? "preview" : meta.isUtf8 ? "text" : "hex");
 }
 
 function setTab(tab) {
@@ -228,17 +345,23 @@ function setTab(tab) {
 
 function updateEditorGutterAndCursor() {
   const editor = document.getElementById("file-editor");
-  const gutter = document.getElementById("editor-gutter");
-  const val = editor.value;
-  const lineCount = val.split("\n").length;
-  let nums = "";
-  for (let i = 1; i <= lineCount; i++) nums += `${i}\n`;
-  gutter.textContent = nums;
-  gutter.scrollTop = editor.scrollTop;
+  const val = getEditorValue();
 
-  const before = val.slice(0, editor.selectionStart || 0);
-  const lines = before.split("\n");
-  document.getElementById("editor-cursor").textContent = `Ln ${lines.length}, Col ${lines[lines.length - 1].length + 1}`;
+  if (cmEditor) {
+    const cur = cmEditor.getCursor();
+    document.getElementById("editor-cursor").textContent = `Ln ${cur.line + 1}, Col ${cur.ch + 1}`;
+  } else {
+    const gutter = document.getElementById("editor-gutter");
+    const lineCount = val.split("\n").length;
+    let nums = "";
+    for (let i = 1; i <= lineCount; i++) nums += `${i}\n`;
+    gutter.textContent = nums;
+    gutter.scrollTop = editor.scrollTop;
+
+    const before = val.slice(0, editor.selectionStart || 0);
+    const lines = before.split("\n");
+    document.getElementById("editor-cursor").textContent = `Ln ${lines.length}, Col ${lines[lines.length - 1].length + 1}`;
+  }
 
   const orig = decoder.decode(currentFileBytes || new Uint8Array());
   const dirty = val !== orig;
@@ -251,7 +374,7 @@ function renderDiffView() {
   if (!wasm) return;
   const diffEl = document.getElementById("diff-viewer");
   const origBytes = currentFileBytes || new Uint8Array();
-  const curBytes = encoder.encode(document.getElementById("file-editor").value);
+  const curBytes = encoder.encode(getEditorValue());
 
   const p1 = wasm.alloc(origBytes.length || 1);
   const p2 = wasm.alloc(curBytes.length || 1);
@@ -280,6 +403,7 @@ function renderFileView() {
   const wasm = getWasm();
   if (!currentFileBytes || !wasm) return;
   const viewer = document.getElementById("file-viewer");
+  const mdPreview = document.getElementById("md-preview");
   const editorWrap = document.getElementById("editor-wrap");
   const editor = document.getElementById("file-editor");
   const diffEl = document.getElementById("diff-viewer");
@@ -289,6 +413,7 @@ function renderFileView() {
   const replaceBtn = document.getElementById("btn-replace-all");
 
   viewer.style.display = "none";
+  mdPreview.style.display = "none";
   editorWrap.style.display = "none";
   diffEl.style.display = "none";
   saveBtn.style.display = "none";
@@ -296,18 +421,39 @@ function renderFileView() {
   replaceInput.style.display = "none";
   replaceBtn.style.display = "none";
 
+  if (currentTab === "preview") {
+    mdPreview.style.display = "block";
+    const src = editor.dataset.loadedFor === currentFilePath ? getEditorValue() : decoder.decode(currentFileBytes);
+    if (window.marked) {
+      mdPreview.innerHTML = window.marked.parse(src);
+      if (window.hljs) {
+        mdPreview.querySelectorAll("pre code").forEach((block) => {
+          window.hljs.highlightElement(block);
+        });
+      }
+    } else {
+      mdPreview.textContent = src;
+    }
+    return;
+  }
+
   if (currentTab === "edit") {
     editorWrap.style.display = "flex";
     saveBtn.style.display = "inline-block";
     replaceInput.style.display = "inline-block";
     replaceBtn.style.display = "inline-block";
-    if ((currentFilePath || "").toLowerCase().endsWith(".json")) {
+    if (detectPrettierParser(currentFilePath)) {
       fmtBtn.style.display = "inline-block";
     }
+    ensureCodeMirror();
+    if (cmEditor) {
+      cmEditor.setOption("mode", detectCodeMirrorMode(currentFilePath));
+    }
     if (!editor.dataset.loadedFor || editor.dataset.loadedFor !== currentFilePath) {
-      editor.value = decoder.decode(currentFileBytes);
+      setEditorValue(decoder.decode(currentFileBytes));
       editor.dataset.loadedFor = currentFilePath;
     }
+    setTimeout(() => cmEditor?.refresh(), 10);
     updateEditorGutterAndCursor();
     return;
   }
@@ -337,7 +483,7 @@ function renderFileView() {
 async function saveCurrentFile() {
   const wasm = getWasm();
   if (!currentFilePath || !wasm) return;
-  const content = document.getElementById("file-editor").value;
+  const content = getEditorValue();
   const res = await fetch(apiUrl("/api/touch"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },

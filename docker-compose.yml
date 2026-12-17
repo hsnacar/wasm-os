@@ -4,6 +4,8 @@ services:
     container_name: wasm-linux-explorer
     ports:
       - "8080:8080"
+    cap_add:
+      - NET_ADMIN
     environment:
       - WORKSPACE_DIR=/
     volumes:
