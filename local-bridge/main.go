@@ -100,7 +100,7 @@ func main() {
 		}
 		defer f.Close()
 		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = io.Copy(w, io.LimitReader(f, 64<<20))
+		_, _ = io.Copy(w, io.LimitReader(f, 2<<30))
 	})
 
 	mux.HandleFunc("/save", func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +121,7 @@ func main() {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		_, copyErr := io.Copy(f, io.LimitReader(r.Body, 64<<20))
+		_, copyErr := io.Copy(f, io.LimitReader(r.Body, 2<<30))
 		_ = f.Close()
 		if copyErr != nil {
 			http.Error(w, copyErr.Error(), http.StatusInternalServerError)

@@ -1,0 +1,179 @@
+const BASE = process.env.WASMOS_URL || "http://localhost:8080";
+let passed = 0;
+let failed = 0;
+
+function assert(name, cond, detail = "") {
+  if (cond) {
+    passed++;
+    console.log(`PASS | ${name}`);
+  } else {
+    failed++;
+    console.log(`FAIL | ${name}${detail ? ` -> ${detail}` : ""}`);
+  }
+}
+
+async function jsonReq(path, body) {
+  const res = await fetch(`${BASE}${path}`, body ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  } : undefined);
+  const text = await res.text();
+  try { return { status: res.status, data: JSON.parse(text) }; } catch { return { status: res.status, data: text }; }
+}
+
+async function run() {
+  // 1. System & Metrics APIs
+  const sys = await jsonReq("/api/sysinfo");
+  assert("API /api/sysinfo", sys.status === 200 && sys.data.os === "linux", JSON.stringify(sys.data));
+
+  const met = await jsonReq("/api/metrics");
+  assert("API /api/metrics (CPU/RAM/HDD)", met.status === 200 && met.data.memTotalMB > 0 && met.data.diskTotalGB > 0);
+
+  const diag = await jsonReq("/api/diagnostics");
+  assert("API /api/diagnostics", diag.status === 200 && typeof diag.data.processes === "string");
+
+  // 2. Files CRUD + Find + Info + Zip/Unzip
+  await jsonReq("/api/mkdir", { path: "/__test_dir" });
+  await jsonReq("/api/touch", { path: "/__test_dir/a.txt", content: "hello wasm" });
+  const info = await jsonReq("/api/info?path=/__test_dir");
+  assert("API /api/info folder stats", info.status === 200 && info.data.fileCount === 1);
+
+  const find = await jsonReq("/api/find?path=/&q=a.txt");
+  assert("API /api/find recursive", find.status === 200 && find.data.entries.some((e) => e.path === "/__test_dir/a.txt"));
+
+  const zip = await jsonReq("/api/zip", { path: "/__test_dir" });
+  assert("API /api/zip", zip.status === 200 && zip.data.zip === "__test_dir.zip");
+
+  const unzip = await jsonReq("/api/unzip", { path: "/__test_dir.zip" });
+  assert("API /api/unzip", unzip.status === 200 && unzip.data.extracted === 1);
+
+  const chmod = await jsonReq("/api/chmod", { path: "/__test_dir/a.txt", mode: "0755" });
+  assert("API /api/chmod", chmod.status === 200);
+
+  const ren = await jsonReq("/api/rename", { oldPath: "/__test_dir/a.txt", newPath: "/__test_dir/b.txt" });
+  assert("API /api/rename", ren.status === 200);
+
+  await jsonReq("/api/delete", { path: "/__test_dir" });
+  await jsonReq("/api/delete", { path: "/__test_dir.zip" });
+
+  // 3. Terminal & MCP & Security Proxy
+  const term = await jsonReq("/api/term/exec", { cwd: "/", command: "uname -s" });
+  assert("API /api/term/exec", term.status === 200 && term.data.stdout.includes("Linux"));
+
+  const mcp = await jsonReq("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
+  assert("API /mcp tools/list (8 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 8);
+
+  const proxy22 = await fetch(`${BASE}/proxy/22/`);
+  assert("Security: /proxy/22/ blocked", proxy22.status === 400);
+
+  // 4. Real WebAssembly engine.wasm verification
+  const wasmRes = await fetch(`${BASE}/engine.wasm`);
+  assert("Wasm MIME application/wasm", wasmRes.headers.get("content-type")?.includes("application/wasm"));
+  const wasmBuf = await wasmRes.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(wasmBuf, {});
+  const w = instance.exports;
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  const sample = enc.encode("hello\nworld");
+  const ptr = w.alloc(sample.length);
+  new Uint8Array(w.memory.buffer, ptr, sample.length).set(sample);
+  w.analyze_file(ptr, sample.length);
+  const analysis = JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, w.get_output_ptr(), w.get_output_len())));
+  w.dealloc(ptr, sample.length);
+  assert("Wasm analyze_file (SHA-256 + stats)", analysis.lines === 2 && analysis.words === 2 && analysis.sha256.length === 64);
+
+  w.describe_mode(0o755);
+  const modeDesc = JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, w.get_output_ptr(), w.get_output_len())));
+  assert("Wasm describe_mode(0755)", modeDesc.symbolic === "rwxr-xr-x");
+
+  // 5. UI Consistency Audit (Modular HTML IDs + i18n keys)
+  const html = await (await fetch(`${BASE}/`)).text();
+  const modulePaths = [
+    "/src/main.js",
+    "/src/core/api.js",
+    "/src/core/i18n.js",
+    "/src/core/state.js",
+    "/src/core/wasm.js",
+    "/src/core/windowManager.js",
+    "/src/components/OsWindow.js",
+    "/src/components/Toolbar.js",
+    "/src/modules/accounts/accounts.js",
+    "/src/modules/browser/browser.js",
+    "/src/modules/desktop/desktop.js",
+    "/src/modules/files/files.js",
+    "/src/modules/inspector/inspector.js",
+    "/src/modules/logs/logs.js",
+    "/src/modules/media/media.js",
+    "/src/modules/monitor/monitor.js",
+    "/src/modules/projects/projects.js",
+    "/src/modules/terminal/terminal.js",
+  ];
+  const moduleTexts = await Promise.all(modulePaths.map(async (p) => {
+    const r = await fetch(`${BASE}${p}`);
+    if (!r.ok) throw new Error(`Failed to fetch ${p}: ${r.status}`);
+    return r.text();
+  }));
+  const allJs = moduleTexts.join("\n");
+  const i18nJs = moduleTexts[modulePaths.indexOf("/src/core/i18n.js")];
+
+  const domCorpus = html + "\n" + allJs;
+  const htmlIds = new Set([
+    ...[...domCorpus.matchAll(/id="([^"]+)"/g)].map((m) => m[1]),
+    ...[...allJs.matchAll(/(?:id|titleId):\s*"([^"]+)"/g)].map((m) => m[1]),
+  ]);
+  const missingIds = [...new Set([...allJs.matchAll(/getElementById\("([^"]+)"\)/g)].map((m) => m[1]))].filter((id) => !htmlIds.has(id));
+  assert("UI Audit: Zero missing DOM IDs", missingIds.length === 0, JSON.stringify(missingIds));
+
+  const dataI18n = [...new Set([
+    ...[...domCorpus.matchAll(/data-i18n(?:-title|-placeholder)?="([^"]+)"/g)].map((m) => m[1]),
+    ...[...allJs.matchAll(/(?:i18n|titleI18n|i18nPlaceholder):\s*"([^"]+)"/g)].map((m) => m[1]),
+  ])];
+  const missingTr = dataI18n.filter((k) => !i18nJs.includes(`${k}:`));
+  assert("UI Audit: All data-i18n keys defined", missingTr.length === 0, JSON.stringify(missingTr));
+
+  // 6. Stateful UI Workflow Verification (Search -> Edit -> Save preserves search)
+  const hasSearchPreserve = allJs.includes("if (fm.isSearchResults && fm.filter) fm.findRecursive(fm.filter)");
+  assert("UI Workflow: Save preserves active search results", hasSearchPreserve);
+
+  const curBytes = enc.encode("hello\nworld\nnew_line");
+  const p1 = w.alloc(sample.length);
+  const p2 = w.alloc(curBytes.length);
+  new Uint8Array(w.memory.buffer, p1, sample.length).set(sample);
+  new Uint8Array(w.memory.buffer, p2, curBytes.length).set(curBytes);
+  w.compute_diff(p1, sample.length, p2, curBytes.length);
+  const diffOut = dec.decode(new Uint8Array(w.memory.buffer, w.get_output_ptr(), w.get_output_len()));
+  w.dealloc(p1, sample.length);
+  w.dealloc(p2, curBytes.length);
+  assert("Wasm Workflow: compute_diff detects + new_line", diffOut.includes("+ new_line"));
+
+  // 7. Pure HTML Project E2E Scenario (Create -> Edit -> Preview -> Terminal cd -> Brand/Theme)
+  const favRes = await fetch(`${BASE}/favicon.svg`);
+  assert("Brand: /favicon.svg served as image/svg+xml", favRes.status === 200 && favRes.headers.get("content-type")?.includes("image/svg+xml"));
+  const modCss = await (await fetch(`${BASE}/styles/modules.css`)).text();
+  assert("Browser Theme: .browser-frame default background #ffffff", /\.browser-frame\s*\{[^}]*background:\s*#ffffff/s.test(modCss));
+
+  await jsonReq("/api/mkdir", { path: "/__ui_e2e_proj" });
+  await jsonReq("/api/touch", { path: "/__ui_e2e_proj/index.html", content: "<html><body><div>Deneme</div></body></html>" });
+  const listProj = await jsonReq("/api/list?path=/__ui_e2e_proj");
+  assert("Project E2E: /api/list shows index.html", listProj.status === 200 && listProj.data.entries?.some((e) => e.name === "index.html"));
+
+  const htmlRes1 = await fetch(`${BASE}/api/file?path=${encodeURIComponent("/__ui_e2e_proj/index.html")}`);
+  const htmlBody1 = await htmlRes1.text();
+  assert("Project E2E: HTML served as text/html with no-store", htmlRes1.headers.get("content-type")?.includes("text/html") && htmlRes1.headers.get("cache-control")?.includes("no-store") && htmlBody1.includes("Deneme"));
+
+  await jsonReq("/api/touch", { path: "/__ui_e2e_proj/index.html", content: "<html><body><div>Deneme v2</div></body></html>" });
+  const htmlBody2 = await (await fetch(`${BASE}/api/file?path=${encodeURIComponent("/__ui_e2e_proj/index.html")}`)).text();
+  assert("Project E2E: Edit reflects immediately in Browser preview", htmlBody2.includes("Deneme v2"));
+
+  const termProj = await jsonReq("/api/term/exec", { cwd: "/", command: "cd /__ui_e2e_proj && ls" });
+  assert("Project E2E: Terminal cd to project folder", termProj.status === 200 && termProj.data.cwd === "/__ui_e2e_proj" && termProj.data.stdout.includes("index.html"));
+
+  await jsonReq("/api/delete", { path: "/__ui_e2e_proj" });
+
+  console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
+  if (failed > 0) process.exit(1);
+}
+
+run().catch((e) => { console.error(e); process.exit(1); });

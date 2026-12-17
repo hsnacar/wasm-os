@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -206,7 +207,7 @@ func readSSHDSummary() map[string]string {
 
 func handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	// 1. Top processes (GNU ps on Ubuntu vs BusyBox ps on Alpine)
-	procs := runReadOnlyCmd(3*time.Second, "sh", "-c", "ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu 2>/dev/null | head -n 21 || ps -o pid,user,comm 2>/dev/null | head -n 21")
+	procs := runReadOnlyCmd(3*time.Second, "sh", "-c", "if ps -eo pid --sort=-%cpu >/dev/null 2>&1; then ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head -n 21; else ps -o pid,user,comm | head -n 21; fi")
 
 	// 2. Systemd failed & active services (if available)
 	services := ""
@@ -247,6 +248,126 @@ func handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		"who":       whoOut,
 		"sshd":      sshd,
 		"ports":     ports,
+	})
+}
+
+type LogSource struct {
+	Label string `json:"label"`
+	Path  string `json:"path"`
+	Size  int64  `json:"size"`
+}
+
+func handleLogSources(w http.ResponseWriter, r *http.Request) {
+	candidates := []string{
+		"/var/log/syslog",
+		"/var/log/auth.log",
+		"/var/log/nginx/error.log",
+		"/var/log/nginx/access.log",
+		"/var/log/kern.log",
+		"/home/ubuntu/wasmos/wasmos.log",
+	}
+	seen := map[string]bool{}
+	var sources []LogSource
+
+	if _, err := exec.LookPath("journalctl"); err == nil {
+		sources = append(sources, LogSource{Label: "systemd journal (journalctl)", Path: "journalctl", Size: 0})
+	}
+
+	addIfReadable := func(p string) {
+		if seen[p] {
+			return
+		}
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			return
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return
+		}
+		_ = f.Close()
+		seen[p] = true
+		sources = append(sources, LogSource{Label: p, Path: p, Size: info.Size()})
+	}
+
+	for _, c := range candidates {
+		addIfReadable(c)
+	}
+
+	// Scan workspaceRoot up to depth 2 for *.log files
+	if entries, err := os.ReadDir(workspaceRoot); err == nil {
+		for _, e := range entries {
+			p := filepath.Join(workspaceRoot, e.Name())
+			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".log") {
+				addIfReadable(p)
+			} else if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				if sub, err := os.ReadDir(p); err == nil {
+					for _, se := range sub {
+						if !se.IsDir() && strings.HasSuffix(strings.ToLower(se.Name()), ".log") {
+							addIfReadable(filepath.Join(p, se.Name()))
+						}
+					}
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
+}
+
+func handleLogTail(w http.ResponseWriter, r *http.Request) {
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	linesCount := 200
+	if n, err := strconv.Atoi(r.URL.Query().Get("lines")); err == nil && n > 0 && n <= 1000 {
+		linesCount = n
+	}
+
+	if source == "" {
+		writeErr(w, http.StatusBadRequest, "source required")
+		return
+	}
+
+	if source == "journalctl" {
+		out := runReadOnlyCmd(3*time.Second, "journalctl", "-n", strconv.Itoa(linesCount), "--no-pager")
+		writeJSON(w, http.StatusOK, map[string]any{"source": source, "content": out})
+		return
+	}
+
+	clean := filepath.Clean(source)
+	f, err := os.Open(clean)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		writeErr(w, http.StatusBadRequest, "invalid log file")
+		return
+	}
+
+	const maxTailBytes int64 = 512 * 1024
+	offset := int64(0)
+	if info.Size() > maxTailBytes {
+		offset = info.Size() - maxTailBytes
+	}
+	_, _ = f.Seek(offset, io.SeekStart)
+	data, err := io.ReadAll(io.LimitReader(f, maxTailBytes))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	allLines := strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
+	if len(allLines) > linesCount {
+		allLines = allLines[len(allLines)-linesCount:]
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"source":  clean,
+		"size":    info.Size(),
+		"content": strings.Join(allLines, "\n"),
 	})
 }
 
@@ -335,6 +456,92 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path":    filepath.ToSlash(filepath.Clean("/" + rel)),
 		"entries": result,
+	})
+}
+
+func handleFind(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	if q == "" {
+		writeErr(w, http.StatusBadRequest, "query q required")
+		return
+	}
+	target, err := safePath(rel)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+
+	uidCache := map[uint32]string{}
+	results := make([]FileEntry, 0, 32)
+	const maxResults = 100
+
+	_ = filepath.WalkDir(target, func(p string, d os.DirEntry, werr error) error {
+		if ctx.Err() != nil || len(results) >= maxResults {
+			return filepath.SkipAll
+		}
+		if werr != nil {
+			return nil
+		}
+		if p == target {
+			return nil
+		}
+		if d.IsDir() {
+			// Skip virtual Linux pseudo-filesystems and noisy vendor dirs
+			if p == "/proc" || p == "/sys" || p == "/dev" || p == "/run" {
+				return filepath.SkipDir
+			}
+			name := d.Name()
+			if name == "node_modules" || name == ".git" {
+				return filepath.SkipDir
+			}
+		}
+		if !strings.Contains(strings.ToLower(d.Name()), q) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		perm := info.Mode().Perm()
+		owner := "-"
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if cached, exists := uidCache[st.Uid]; exists {
+				owner = cached
+			} else {
+				uidStr := strconv.FormatUint(uint64(st.Uid), 10)
+				if u, err := user.LookupId(uidStr); err == nil && u.Username != "" {
+					owner = u.Username
+				} else {
+					owner = uidStr
+				}
+				uidCache[st.Uid] = owner
+			}
+		}
+		relPath, _ := filepath.Rel(workspaceRoot, p)
+		relPath = "/" + filepath.ToSlash(relPath)
+		results = append(results, FileEntry{
+			Name:       strings.TrimPrefix(relPath, "/"),
+			Path:       relPath,
+			IsDir:      d.IsDir(),
+			Size:       info.Size(),
+			ModeOctal:  fmt.Sprintf("%04o", perm),
+			ModeInt:    uint32(perm),
+			PermString: info.Mode().String(),
+			Owner:      owner,
+			ModTime:    info.ModTime().Unix(),
+		})
+		return nil
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":      filepath.ToSlash(filepath.Clean("/" + rel)),
+		"query":     q,
+		"truncated": len(results) >= maxResults,
+		"entries":   results,
 	})
 }
 
@@ -485,12 +692,182 @@ func handleChmod(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func handleZip(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	src, err := safePath(req.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	absRoot, _ := filepath.Abs(workspaceRoot)
+	if src == absRoot {
+		writeErr(w, http.StatusBadRequest, "cannot zip root directory")
+		return
+	}
+	if _, err := os.Stat(src); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	zipPath := src + ".zip"
+	zf, err := os.OpenFile(zipPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	zw := zip.NewWriter(zf)
+
+	baseParent := filepath.Dir(src)
+	var totalBytes int64
+	const maxZipBytes int64 = 128 * 1024 * 1024
+
+	walkErr := filepath.Walk(src, func(p string, info os.FileInfo, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		rel, err := filepath.Rel(baseParent, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		hdr.Name = rel
+		if info.IsDir() {
+			hdr.Name += "/"
+			_, err := zw.CreateHeader(hdr)
+			return err
+		}
+		hdr.Method = zip.Deflate
+		totalBytes += info.Size()
+		if totalBytes > maxZipBytes {
+			return fmt.Errorf("archive size limit (128 MB) exceeded")
+		}
+		wtr, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(wtr, f)
+		_ = f.Close()
+		return copyErr
+	})
+
+	_ = zw.Close()
+	_ = zf.Close()
+	if walkErr != nil {
+		_ = os.Remove(zipPath)
+		writeErr(w, http.StatusInternalServerError, walkErr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "zip": filepath.Base(zipPath)})
+}
+
+func handleUnzip(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	src, err := safePath(req.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	zr, err := zip.OpenReader(src)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer zr.Close()
+
+	destDir := filepath.Dir(src)
+	absDest, _ := filepath.Abs(destDir)
+	destPrefix := absDest
+	if !strings.HasSuffix(destPrefix, string(filepath.Separator)) {
+		destPrefix += string(filepath.Separator)
+	}
+	var totalBytes int64
+	const maxUnzipBytes int64 = 128 * 1024 * 1024
+	extracted := 0
+
+	for _, f := range zr.File {
+		outPath := filepath.Join(absDest, f.Name)
+		absOut, err := filepath.Abs(outPath)
+		if err != nil || (absOut != absDest && !strings.HasPrefix(absOut, destPrefix)) {
+			writeErr(w, http.StatusBadRequest, "illegal file path in zip (Zip-Slip blocked)")
+			return
+		}
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(absOut, 0755); err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(absOut), 0755); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		rc, err := f.Open()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		mode := f.Mode()
+		if mode == 0 {
+			mode = 0644
+		}
+		outFile, err := os.OpenFile(absOut, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			_ = rc.Close()
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		n, copyErr := io.Copy(outFile, io.LimitReader(rc, maxUnzipBytes-totalBytes+1))
+		_ = outFile.Close()
+		_ = rc.Close()
+		totalBytes += n
+		if totalBytes > maxUnzipBytes {
+			writeErr(w, http.StatusBadRequest, "unzip size limit (128 MB) exceeded")
+			return
+		}
+		if copyErr != nil {
+			writeErr(w, http.StatusInternalServerError, copyErr.Error())
+			return
+		}
+		extracted++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "extracted": extracted})
+}
+
 func handleUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid multipart form")
 		return
 	}
@@ -523,7 +900,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		_, copyErr := io.Copy(dst, io.LimitReader(src, 64<<20))
+		_, copyErr := io.Copy(dst, io.LimitReader(src, 2<<30))
 		_ = dst.Close()
 		_ = src.Close()
 		if copyErr != nil {
@@ -558,11 +935,10 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-File-Mode", fmt.Sprintf("%04o", info.Mode().Perm()))
 	w.Header().Set("X-File-Size", strconv.FormatInt(info.Size(), 10))
-	// Cap single-file read at 16 MB for browser memory safety
-	_, _ = io.Copy(w, io.LimitReader(f, 16*1024*1024))
+	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
 func handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -1314,9 +1690,12 @@ func main() {
 	mux.HandleFunc("/api/sysinfo", handleSysInfo)
 	mux.HandleFunc("/api/metrics", handleMetrics)
 	mux.HandleFunc("/api/diagnostics", handleDiagnostics)
+	mux.HandleFunc("/api/logs/sources", handleLogSources)
+	mux.HandleFunc("/api/logs/tail", handleLogTail)
 	mux.HandleFunc("/api/ports", handlePorts)
 	mux.HandleFunc("/api/demo-service", handleStartDemo)
 	mux.HandleFunc("/api/list", handleList)
+	mux.HandleFunc("/api/find", handleFind)
 	mux.HandleFunc("/api/info", handleInfo)
 	mux.HandleFunc("/api/mkdir", handleMkdir)
 	mux.HandleFunc("/api/touch", handleTouch)
@@ -1324,6 +1703,8 @@ func main() {
 	mux.HandleFunc("/api/rename", handleRename)
 	mux.HandleFunc("/api/delete", handleDelete)
 	mux.HandleFunc("/api/chmod", handleChmod)
+	mux.HandleFunc("/api/zip", handleZip)
+	mux.HandleFunc("/api/unzip", handleUnzip)
 	mux.HandleFunc("/api/file", handleFile)
 	mux.HandleFunc("/api/term/exec", handleTermExec)
 	mux.HandleFunc("/api/term/complete", handleTermComplete)

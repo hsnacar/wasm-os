@@ -1,0 +1,119 @@
+/* Floating OS Windows */
+@keyframes winOpen {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+.os-window {
+  position: absolute;
+  background: var(--win-bg);
+  backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 11px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 16px 40px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  min-width: 340px;
+  min-height: 240px;
+  overflow: hidden;
+  animation: winOpen 0.14s ease-out;
+}
+.os-window.active-win {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 28px 72px rgba(0, 0, 0, 0.78);
+}
+.os-window:not(.active-win) .win-titlebar {
+  opacity: 0.78;
+}
+.os-window.maximized {
+  top: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: calc(100% - 68px) !important;
+  border-radius: 0;
+}
+
+.win-titlebar {
+  height: 30px;
+  background: linear-gradient(180deg, rgba(38, 46, 61, 0.96), rgba(28, 35, 47, 0.96));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: grid;
+  grid-template-columns: 58px 1fr 58px;
+  align-items: center;
+  padding: 0 10px;
+  cursor: grab;
+  flex-shrink: 0;
+}
+.win-titlebar:active { cursor: grabbing; }
+.win-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.win-title code {
+  background: rgba(0, 0, 0, 0.35);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  color: var(--accent);
+}
+.win-spacer { width: 58px; }
+
+.win-controls { display: flex; gap: 7px; align-items: center; }
+.win-btn {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  padding: 0;
+  cursor: pointer;
+  position: relative;
+  display: grid;
+  place-items: center;
+  transition: filter 0.12s ease;
+}
+.win-close { background: #ff5f57; }
+.win-min { background: #febc2e; }
+.win-max { background: #28c840; }
+.os-window:not(.active-win) .win-btn {
+  background: rgba(255, 255, 255, 0.18);
+}
+.win-controls:hover .win-close { background: #ff5f57; }
+.win-controls:hover .win-min { background: #febc2e; }
+.win-controls:hover .win-max { background: #28c840; }
+.win-controls:hover .win-close::after { content: "×"; font-size: 10px; line-height: 1; color: #4d0000; font-weight: 700; }
+.win-controls:hover .win-min::after { content: "−"; font-size: 10px; line-height: 1; color: #664200; font-weight: 700; }
+.win-controls:hover .win-max::after { content: "+"; font-size: 10px; line-height: 1; color: #004d00; font-weight: 700; }
+
+.win-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(180deg, rgba(34, 41, 54, 0.96), rgba(26, 32, 43, 0.96));
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+.toolbar-group { display: flex; gap: 3px; align-items: center; }
+
+.win-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+

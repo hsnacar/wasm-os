@@ -4,6 +4,8 @@ services:
     container_name: wasm-linux-explorer
     ports:
       - "8080:8080"
+    environment:
+      - WORKSPACE_DIR=/
     volumes:
       - explorer_workspace:/workspace
 

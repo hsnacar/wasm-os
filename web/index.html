@@ -4,13 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>WasmOS — Linux Container Desktop</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <!-- Top OS Panel (macOS / GNOME Style) -->
   <header class="os-topbar">
     <div class="topbar-left">
-      <button id="btn-activities" class="topbar-btn">❖ WasmOS</button>
+      <button id="btn-activities" class="topbar-btn"><img src="favicon.svg" alt="" style="width:13px;height:13px;vertical-align:-2px;margin-right:5px;" />WasmOS</button>
       <span id="active-app-label" class="active-app" data-i18n="desktop">Masaüstü</span>
       <div class="tile-controls">
         <button id="btn-snap-left" class="topbar-btn" data-i18n-title="snapLeft" title="Aktif pencereyi sola yasla">◧</button>
@@ -114,282 +115,20 @@
         </span>
         <span class="icon-label" data-i18n="terminalIcon">Terminal</span>
       </button>
+      <button class="desktop-icon" data-open="win-logs">
+        <span class="icon-flat icon-rose">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+        </span>
+        <span class="icon-label" data-i18n="logsIcon">Loglar</span>
+      </button>
+      <div id="desktop-projects-list" style="display:contents;"></div>
+      <button class="desktop-icon" id="icon-add-project">
+        <span class="icon-flat icon-add">
+          <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </span>
+        <span class="icon-label" data-i18n="addProjectIcon">Proje Ekle</span>
+      </button>
     </div>
-
-    <!-- Window: Wasm Inspector -->
-    <section id="win-inspector" class="os-window" style="top: 64px; left: 460px; width: 620px; height: 500px; display: none;">
-      <div class="win-titlebar" data-drag="win-inspector">
-        <div class="win-controls">
-          <button class="win-btn win-close" data-close="win-inspector" title="Kapat"></button>
-          <button class="win-btn win-min" data-min="win-inspector" title="Küçült"></button>
-          <button class="win-btn win-max" data-max="win-inspector" title="Büyüt"></button>
-        </div>
-        <div class="win-title"><span id="inspector-title" data-i18n="inspectorTitle">İnceleyici</span></div>
-        <div class="win-spacer"></div>
-      </div>
-
-      <div class="win-toolbar" id="inspector-toolbar" style="display:none;">
-        <span id="inspector-subtitle" class="subtitle-inline"></span>
-        <div class="view-tabs" id="view-tabs">
-          <button class="tab active" data-tab="text" data-i18n="tabText">Metin</button>
-          <button class="tab" data-tab="edit" data-i18n="tabEdit">Düzenle</button>
-          <button class="tab" data-tab="diff">Diff</button>
-          <button class="tab" data-tab="hex" data-i18n="tabHex">Wasm Hex Dump</button>
-          <button id="btn-format-json" class="btn btn-sm" style="display:none;">{ } Format</button>
-          <button id="btn-save-file" class="btn btn-primary btn-sm" style="display:none;" data-i18n="saveBtn">💾 Kaydet</button>
-        </div>
-      </div>
-
-      <div id="inspector-empty" class="empty-state" data-i18n="inspectorEmpty">
-        <p><strong>Rust / WebAssembly Dosya İnceleyici</strong></p>
-        <p>Dosya Yöneticisi'nden bir dosyaya tıkladığınızda ham byte'lar Docker Linux container'dan çekilir ve tarayıcıdaki Wasm doğrusal belleğinde işlenir.</p>
-      </div>
-
-      <div id="inspector-body" style="display:none;">
-        <div class="metrics-grid">
-          <div class="metric">
-            <span class="label" data-i18n="metaKind">Tür (Wasm Magic-Byte)</span>
-            <strong id="meta-kind">-</strong>
-          </div>
-          <div class="metric">
-            <span class="label" data-i18n="metaStats">Boyut / Satır / Kelime</span>
-            <strong id="meta-stats">-</strong>
-          </div>
-          <div class="metric">
-            <span class="label" data-i18n="metaTime">Wasm Süresi</span>
-            <strong id="meta-time" class="accent">-</strong>
-          </div>
-          <div class="metric metric-wide">
-            <span class="label">SHA-256 (Rust/Wasm)</span>
-            <code id="meta-sha" class="sha">-</code>
-          </div>
-        </div>
-
-        <div class="search-bar">
-          <input id="wasm-search-input" type="text" data-i18n-placeholder="searchPlaceholder" placeholder="Wasm belleğinde ara..." />
-          <input id="wasm-replace-input" type="text" data-i18n-placeholder="replacePlaceholder" placeholder="Değiştir..." style="display:none;max-width:160px;" />
-          <button id="btn-replace-all" class="btn btn-sm" style="display:none;" data-i18n="replaceAllBtn">Tümünü Değiştir</button>
-          <span id="wasm-search-result" class="search-meta"></span>
-        </div>
-
-        <pre id="file-viewer" class="code-viewer"></pre>
-        <div id="editor-wrap" class="editor-wrap" style="display:none;">
-          <pre id="editor-gutter" class="editor-gutter">1</pre>
-          <textarea id="file-editor" class="code-editor" spellcheck="false"></textarea>
-        </div>
-        <div id="diff-viewer" class="code-viewer diff-viewer" style="display:none;"></div>
-        <div id="editor-statusbar" class="editor-statusbar">
-          <span id="editor-cursor">Ln 1, Col 1</span>
-          <span id="editor-lang-badge">TEXT</span>
-          <span id="editor-dirty-state"></span>
-        </div>
-      </div>
-      <div class="win-resize" data-resize="win-inspector"></div>
-    </section>
-
-    <!-- Window: System & Wasm Monitor -->
-    <section id="win-monitor" class="os-window" style="top: 76px; left: 210px; width: 620px; height: 470px; display: none;">
-      <div class="win-titlebar" data-drag="win-monitor">
-        <div class="win-controls">
-          <button class="win-btn win-close" data-close="win-monitor" title="Kapat"></button>
-          <button class="win-btn win-min" data-min="win-monitor" title="Küçült"></button>
-          <button class="win-btn win-max" data-max="win-monitor" title="Büyüt"></button>
-        </div>
-        <div class="win-title"><span data-i18n="monitorTitle">Sistem Monitörü</span></div>
-        <div class="win-spacer"></div>
-      </div>
-      <div class="win-toolbar">
-        <div class="view-tabs" id="mon-tabs">
-          <button class="tab active" data-montab="overview" data-i18n="monTabOverview">Genel</button>
-          <button class="tab" data-montab="procs" data-i18n="monTabProcs">Süreçler</button>
-          <button class="tab" data-montab="docker">Docker</button>
-          <button class="tab" data-montab="security" data-i18n="monTabSecurity">Ağ &amp; Güvenlik</button>
-        </div>
-        <button id="btn-mon-refresh" class="btn btn-sm" data-i18n="refresh">↻ Yenile</button>
-      </div>
-      <div class="monitor-body">
-        <div id="mon-pane-overview" class="mon-pane">
-          <div class="monitor-card">
-            <h4>🐧 <span data-i18n="dockerContainer">Sistem Bilgisi</span></h4>
-            <div id="mon-linux-details" class="mon-kv">-</div>
-          </div>
-          <div class="monitor-card">
-            <h4>📈 <span data-i18n="liveResources">Anlık Kaynak Kullanımı</span></h4>
-            <div class="mon-meters">
-              <div class="hud-meter">
-                <div class="hud-row"><span>CPU</span><strong id="mon-cpu">-</strong></div>
-                <div class="meter-track"><div id="mon-cpu-bar" class="meter-fill fill-blue" style="width:0%"></div></div>
-              </div>
-              <div class="hud-meter">
-                <div class="hud-row"><span>RAM</span><strong id="mon-ram">-</strong></div>
-                <div class="meter-track"><div id="mon-ram-bar" class="meter-fill fill-purple" style="width:0%"></div></div>
-              </div>
-              <div class="hud-meter">
-                <div class="hud-row"><span>HDD</span><strong id="mon-disk">-</strong></div>
-                <div class="meter-track"><div id="mon-disk-bar" class="meter-fill fill-green" style="width:0%"></div></div>
-              </div>
-            </div>
-          </div>
-          <div class="monitor-card">
-            <h4>⚡ <span data-i18n="wasmEngine">Rust WebAssembly Motoru</span></h4>
-            <div id="mon-wasm-details" class="mon-kv">-</div>
-          </div>
-          <div class="monitor-card">
-            <h4>🚀 <span data-i18n="benchTitle">Wasm Hız Testi (1 MB SHA-256)</span></h4>
-            <p class="subtitle" data-i18n="benchDesc">Tarayıcıda 1 MB rastgele veriyi Wasm belleğine kopyalayıp SHA-256 hesaplar.</p>
-            <div class="bench-row">
-              <button id="btn-bench" class="btn btn-primary btn-sm" data-i18n="runBench">Benchmark Çalıştır</button>
-              <span id="bench-result" class="bench-out">-</span>
-            </div>
-          </div>
-        </div>
-
-        <div id="mon-pane-procs" class="mon-pane" style="display:none;">
-          <div class="monitor-card">
-            <h4 data-i18n="topProcesses">En Çok Kaynak Kullanan Süreçler (ps)</h4>
-            <pre id="diag-procs" class="diag-pre">-</pre>
-          </div>
-          <div class="monitor-card">
-            <h4 data-i18n="systemdServices">Servisler (systemd)</h4>
-            <pre id="diag-services" class="diag-pre">-</pre>
-          </div>
-        </div>
-
-        <div id="mon-pane-docker" class="mon-pane" style="display:none;">
-          <div class="monitor-card">
-            <h4>Docker Container'ları (docker ps -a)</h4>
-            <pre id="diag-docker" class="diag-pre">-</pre>
-          </div>
-        </div>
-
-        <div id="mon-pane-security" class="mon-pane" style="display:none;">
-          <div class="monitor-card">
-            <h4 data-i18n="listeningPortsTitle">Dinlenen Portlar (Sarı: Dışa Açık • Yeşil: Yerel)</h4>
-            <div id="diag-ports" class="diag-ports"></div>
-          </div>
-          <div class="monitor-card">
-            <h4 data-i18n="sshAndSessions">SSH Ayarları &amp; Aktif Oturumlar</h4>
-            <div id="diag-ssh" class="mon-kv">-</div>
-          </div>
-          <div class="monitor-card">
-            <h4 data-i18n="diskInodesTitle">Disk &amp; Inode Durumu (df -h / df -i)</h4>
-            <pre id="diag-disk" class="diag-pre">-</pre>
-          </div>
-        </div>
-      </div>
-      <div class="win-resize" data-resize="win-monitor"></div>
-    </section>
-
-    <!-- Window: Internal Web Browser (Localhost Proxy) -->
-    <section id="win-browser" class="os-window" style="top: 56px; left: 200px; width: 700px; height: 500px; display: none;">
-      <div class="win-titlebar" data-drag="win-browser">
-        <div class="win-controls">
-          <button class="win-btn win-close" title="Kapat"></button>
-          <button class="win-btn win-min" title="Küçült"></button>
-          <button class="win-btn win-max" title="Büyüt"></button>
-        </div>
-        <div class="win-title"><span data-i18n="browserTitle">Tarayıcı</span></div>
-        <div class="win-spacer"></div>
-      </div>
-      <div class="browser-nav">
-        <button id="br-back" class="btn btn-sm" title="Geri">◀</button>
-        <button id="br-fwd" class="btn btn-sm" title="İleri">▶</button>
-        <button id="br-reload" class="btn btn-sm" title="Yenile">↻</button>
-        <input id="br-url" class="browser-url" type="text" value="localhost:8000" placeholder="localhost:8000/..." />
-        <button id="br-go" class="btn btn-primary btn-sm" data-i18n="goBtn">Git</button>
-        <button id="br-demo" class="btn btn-sm" data-i18n="demo8000Btn">🚀 8000 Demo</button>
-      </div>
-      <div class="browser-ports">
-        <span class="ports-label" data-i18n="openPortsLabel">Dinlenen Portlar:</span>
-        <div id="br-ports-list" class="ports-chips"></div>
-        <button id="br-refresh-ports" class="btn btn-sm">↻</button>
-      </div>
-      <div id="br-security-alert" class="browser-alert" style="display:none;"></div>
-      <iframe id="br-frame" class="browser-frame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="Internal Browser"></iframe>
-      <div class="win-resize" data-resize="win-browser"></div>
-    </section>
-
-    <!-- Window: iTerm / Oh My Zsh Terminal -->
-    <section id="win-terminal" class="os-window" style="top: 84px; left: 160px; width: 680px; height: 460px; display: none;">
-      <div class="win-titlebar" data-drag="win-terminal">
-        <div class="win-controls">
-          <button class="win-btn win-close" title="Kapat"></button>
-          <button class="win-btn win-min" title="Küçült"></button>
-          <button class="win-btn win-max" title="Büyüt"></button>
-        </div>
-        <div class="win-title"><span data-i18n="terminalTitle">Terminal</span></div>
-        <div class="win-spacer"></div>
-      </div>
-      <div class="term-quickbar">
-        <button class="term-chip" data-cmd="ls -la">ls -la</button>
-        <button class="term-chip" data-cmd="uname -a">uname -a</button>
-        <button class="term-chip" data-cmd="df -h">df -h</button>
-        <button class="term-chip" data-cmd="ps aux">ps aux</button>
-        <button class="term-chip" data-cmd="clear">clear</button>
-      </div>
-      <div id="term-output" class="term-output"></div>
-      <div class="term-input-row">
-        <span id="term-prompt" class="term-prompt"><span class="omz-arrow ok">➜</span> <span class="omz-dir">/workspace</span></span>
-        <input id="term-input" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="komut yazın (Tab: tamamla, ↑↓: geçmiş)..." />
-      </div>
-      <div class="win-resize" data-resize="win-terminal"></div>
-    </section>
-
-    <!-- Window: Accounts / Control Panel -->
-    <section id="win-accounts" class="os-window" style="top: 86px; left: 240px; width: 540px; height: 460px; display: none;">
-      <div class="win-titlebar" data-drag="win-accounts">
-        <div class="win-controls">
-          <button class="win-btn win-close" title="Kapat"></button>
-          <button class="win-btn win-min" title="Küçült"></button>
-          <button class="win-btn win-max" title="Büyüt"></button>
-        </div>
-        <div class="win-title"><span data-i18n="accountsWinTitle">Denetim Masası — Hesaplar</span></div>
-        <div class="win-spacer"></div>
-      </div>
-      <div class="monitor-body">
-        <div class="monitor-card">
-          <h4 data-i18n="savedAccountsTitle">Kayıtlı Hesaplar</h4>
-          <div id="accounts-list" class="acc-list"></div>
-        </div>
-        <div class="monitor-card">
-          <h4 data-i18n="addAccountTitle">+ Yeni Hesap Ekle</h4>
-          <div class="acc-form-grid">
-            <div>
-              <label class="field-label" data-i18n="accNameLabel">Hesap Adı</label>
-              <input id="acc-name" class="modal-input" type="text" placeholder="VPS Prod" />
-            </div>
-            <div>
-              <label class="field-label" data-i18n="accTypeLabel">Tür</label>
-              <select id="acc-type" class="modal-input">
-                <option value="local">Local</option>
-                <option value="remote">Remote VPS</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" data-i18n="accPinLabel">PIN (4-6 hane, opsiyonel)</label>
-              <input id="acc-pin" class="modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="••••" />
-            </div>
-            <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.4fr 1fr 0.8fr; gap: 8px;">
-              <div>
-                <label class="field-label" data-i18n="accHostLabel">VPS IP / Host</label>
-                <input id="acc-host" class="modal-input" type="text" placeholder="89.163.213.110" />
-              </div>
-              <div>
-                <label class="field-label" data-i18n="accSshUserLabel">SSH Kullanıcı</label>
-                <input id="acc-ssh-user" class="modal-input" type="text" placeholder="ubuntu" value="ubuntu" />
-              </div>
-              <div>
-                <label class="field-label" data-i18n="accTunnelPortLabel">Tünel Portu</label>
-                <input id="acc-tunnel-port" class="modal-input" type="number" value="9090" placeholder="9090" />
-              </div>
-            </div>
-          </div>
-          <p id="acc-form-error" class="warning"></p>
-          <button id="btn-add-account" class="btn btn-primary btn-sm" style="margin-top:4px;" data-i18n="addAccountBtn">Hesap Ekle</button>
-        </div>
-      </div>
-      <div class="win-resize" data-resize="win-accounts"></div>
-    </section>
   </main>
 
   <!-- Bottom Floating Dock -->
@@ -412,9 +151,15 @@
       </span>
       <span class="dock-dot"></span>
     </button>
-    <button class="dock-item" data-dock="win-terminal" data-i18n-title="terminalTitle" title="iTerm Zsh">
+    <button class="dock-item" data-dock="win-terminal" data-i18n-title="terminalTitle" title="Terminal">
       <span class="dock-flat icon-amber">
         <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      </span>
+      <span class="dock-dot"></span>
+    </button>
+    <button class="dock-item" data-dock="win-logs" data-i18n-title="logsTitle" title="Log İzleyici">
+      <span class="dock-flat icon-rose">
+        <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
       </span>
       <span class="dock-dot"></span>
     </button>
@@ -553,6 +298,28 @@
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <!-- Add / Edit Project Modal -->
+  <div id="project-modal" class="modal" style="display:none;">
+    <div class="modal-card modal-wide">
+      <h3 id="proj-modal-title" data-i18n="addProjectTitle">Yeni Proje Ekle</h3>
+      <label class="field-label" for="proj-name-input" data-i18n="nameLabel">Ad</label>
+      <input id="proj-name-input" class="modal-input" type="text" placeholder="Elektriklen" />
+      <label class="field-label" for="proj-path-input" data-i18n="projPathLabel">Klasör Yolu</label>
+      <input id="proj-path-input" class="modal-input" type="text" placeholder="/var/www/elektriklen" />
+      <label class="field-label" for="proj-url-input" data-i18n="projUrlLabel">Tarayıcı Adresi (opsiyonel)</label>
+      <input id="proj-url-input" class="modal-input" type="text" placeholder="localhost:3000" />
+      <label class="field-label" for="proj-log-input" data-i18n="projLogLabel">Log Dosyası (opsiyonel)</label>
+      <input id="proj-log-input" class="modal-input" type="text" placeholder="/var/log/nginx/error.log" />
+      <label class="field-label" for="proj-note-input" data-i18n="projNoteLabel">Not (opsiyonel)</label>
+      <input id="proj-note-input" class="modal-input" type="text" placeholder="Next.js Prod" />
+      <p id="proj-modal-error" class="warning"></p>
+      <div class="modal-actions">
+        <button id="proj-modal-cancel" class="btn btn-sm" data-i18n="cancel">İptal</button>
+        <button id="proj-modal-save" class="btn btn-primary btn-sm" data-i18n="saveBtn">💾 Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
 </body>
 </html>

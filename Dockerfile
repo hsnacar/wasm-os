@@ -10,7 +10,7 @@ WORKDIR /app
 COPY --from=builder /out/server /app/server
 COPY web /app/web
 RUN mkdir -p /workspace
-ENV WORKSPACE_DIR=/workspace
+ENV WORKSPACE_DIR=/
 ENV WEB_DIR=/app/web
 EXPOSE 8080
 CMD ["/app/server"]

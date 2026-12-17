@@ -1,0 +1,232 @@
+// ============================================================
+// Module: System & Wasm Monitor + Diagnostics + Benchmark
+// ============================================================
+import { createOsWindow } from "../../components/OsWindow.js";
+import { createToolbar } from "../../components/Toolbar.js";
+import { apiUrl } from "../../core/api.js";
+import { runtime, escapeHtml, getActiveAccount } from "../../core/state.js";
+import { getWasm, withWasmBytes, readWasmOutput, updateWasmStats } from "../../core/wasm.js";
+
+export function initMonitorModule() {
+  const toolbar = createToolbar({
+    groups: [
+      {
+        id: "mon-tabs",
+        className: "view-tabs",
+        items: [
+          { type: "button", className: "tab active", text: "Genel", i18n: "monTabOverview", dataset: { montab: "overview" } },
+          { type: "button", className: "tab", text: "Süreçler", i18n: "monTabProcs", dataset: { montab: "procs" } },
+          { type: "button", className: "tab", text: "Docker", dataset: { montab: "docker" } },
+          { type: "button", className: "tab", text: "Ağ & Güvenlik", i18n: "monTabSecurity", dataset: { montab: "security" } },
+        ],
+      },
+      {
+        items: [
+          { type: "button", id: "btn-mon-refresh", className: "btn btn-sm", text: "↻ Yenile", i18n: "refresh", onClick: () => { loadLiveMetrics(); loadDiagnostics(); } },
+        ],
+      },
+    ],
+  });
+
+  const body = `
+    <div class="monitor-body">
+      <div id="mon-pane-overview" class="mon-pane">
+        <div class="monitor-card">
+          <h4>🐧 <span data-i18n="dockerContainer">Sistem Bilgisi</span></h4>
+          <div id="mon-linux-details" class="mon-kv">-</div>
+        </div>
+        <div class="monitor-card">
+          <h4>📈 <span data-i18n="liveResources">Anlık Kaynak Kullanımı</span></h4>
+          <div class="mon-meters">
+            <div class="hud-meter">
+              <div class="hud-row"><span>CPU</span><strong id="mon-cpu">-</strong></div>
+              <div class="meter-track"><div id="mon-cpu-bar" class="meter-fill fill-blue" style="width:0%"></div></div>
+            </div>
+            <div class="hud-meter">
+              <div class="hud-row"><span>RAM</span><strong id="mon-ram">-</strong></div>
+              <div class="meter-track"><div id="mon-ram-bar" class="meter-fill fill-purple" style="width:0%"></div></div>
+            </div>
+            <div class="hud-meter">
+              <div class="hud-row"><span>HDD</span><strong id="mon-disk">-</strong></div>
+              <div class="meter-track"><div id="mon-disk-bar" class="meter-fill fill-green" style="width:0%"></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="monitor-card">
+          <h4>⚡ <span data-i18n="wasmEngine">Rust WebAssembly Motoru</span></h4>
+          <div id="mon-wasm-details" class="mon-kv">-</div>
+        </div>
+        <div class="monitor-card">
+          <h4>🚀 <span data-i18n="benchTitle">Wasm Hız Testi (1 MB SHA-256)</span></h4>
+          <p class="subtitle" data-i18n="benchDesc">Tarayıcıda 1 MB rastgele veriyi Wasm belleğine kopyalayıp SHA-256 hesaplar.</p>
+          <div class="bench-row">
+            <button id="btn-bench" class="btn btn-primary btn-sm" data-i18n="runBench">Benchmark Çalıştır</button>
+            <span id="bench-result" class="bench-out">-</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="mon-pane-procs" class="mon-pane" style="display:none;">
+        <div class="monitor-card">
+          <h4 data-i18n="topProcesses">En Çok Kaynak Kullanan Süreçler (ps)</h4>
+          <pre id="diag-procs" class="diag-pre">-</pre>
+        </div>
+        <div class="monitor-card">
+          <h4 data-i18n="systemdServices">Servisler (systemd)</h4>
+          <pre id="diag-services" class="diag-pre">-</pre>
+        </div>
+      </div>
+
+      <div id="mon-pane-docker" class="mon-pane" style="display:none;">
+        <div class="monitor-card">
+          <h4>Docker Container'ları (docker ps -a)</h4>
+          <pre id="diag-docker" class="diag-pre">-</pre>
+        </div>
+      </div>
+
+      <div id="mon-pane-security" class="mon-pane" style="display:none;">
+        <div class="monitor-card">
+          <h4 data-i18n="listeningPortsTitle">Dinlenen Portlar (Sarı: Dışa Açık • Yeşil: Yerel)</h4>
+          <div id="diag-ports" class="diag-ports"></div>
+        </div>
+        <div class="monitor-card">
+          <h4 data-i18n="sshAndSessions">SSH Ayarları &amp; Aktif Oturumlar</h4>
+          <div id="diag-ssh" class="mon-kv">-</div>
+        </div>
+        <div class="monitor-card">
+          <h4 data-i18n="diskInodesTitle">Disk &amp; Inode Durumu (df -h / df -i)</h4>
+          <pre id="diag-disk" class="diag-pre">-</pre>
+        </div>
+      </div>
+    </div>
+  `;
+
+  createOsWindow({
+    id: "win-monitor",
+    title: "Sistem Monitörü",
+    titleI18n: "monitorTitle",
+    geometry: { top: 76, left: 210, width: 620, height: 470 },
+    toolbar,
+    body,
+    onOpen: () => loadDiagnostics(),
+  });
+
+  document.querySelectorAll("[data-montab]").forEach((btn) => {
+    btn.addEventListener("click", () => setMonTab(btn.dataset.montab));
+  });
+  document.getElementById("btn-bench").onclick = runWasmBenchmark;
+}
+
+export function setMonTab(tab) {
+  document.querySelectorAll("[data-montab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.montab === tab);
+  });
+  ["overview", "procs", "docker", "security"].forEach((name) => {
+    document.getElementById(`mon-pane-${name}`).style.display = name === tab ? "flex" : "none";
+  });
+}
+
+export async function loadSysInfo() {
+  const pill = document.getElementById("sysinfo-pill");
+  const mon = document.getElementById("mon-linux-details");
+  try {
+    const res = await fetch(apiUrl("/api/sysinfo"));
+    const info = await res.json();
+    runtime.currentUser = info.user || "user";
+    runtime.currentHostname = info.hostname || "linux";
+    runtime.currentRootPath = info.root || "/";
+    const acc = getActiveAccount();
+    if (pill) pill.textContent = `${info.distro} (${info.arch}) • ${runtime.currentUser}@${runtime.currentHostname}`;
+    const topUser = document.getElementById("topbar-user");
+    if (topUser) topUser.textContent = `${acc.name} (${runtime.currentUser})`;
+    const hudOs = document.getElementById("hud-os");
+    if (hudOs) hudOs.textContent = `${info.distro} (${info.arch})`;
+    const hudHost = document.getElementById("hud-host");
+    if (hudHost) hudHost.textContent = `${runtime.currentUser}@${runtime.currentHostname}`;
+    if (mon) {
+      mon.innerHTML =
+        `OS: <strong>${info.distro}</strong> (${info.os}/${info.arch})<br>` +
+        `User/Host: <strong>${runtime.currentUser}@${runtime.currentHostname}</strong> • Root: <strong>${info.root}</strong>`;
+    }
+  } catch {
+    if (pill) pill.textContent = "Offline";
+    if (mon) mon.textContent = "Offline";
+  }
+}
+
+export async function loadLiveMetrics() {
+  try {
+    const res = await fetch(apiUrl("/api/metrics"));
+    if (!res.ok) return;
+    const m = await res.json();
+
+    const cpuTxt = `${m.cpuPercent.toFixed(1)}% (${m.cpuCores}c)`;
+    const ramTxt = `${Math.round(m.memUsedMB)} / ${Math.round(m.memTotalMB)} MB (${m.memPercent.toFixed(0)}%)`;
+    const diskTxt = `${m.diskUsedGB.toFixed(1)} / ${m.diskTotalGB.toFixed(1)} GB (${m.diskPercent.toFixed(0)}%)`;
+
+    const cpuW = `${Math.min(100, Math.max(2, m.cpuPercent)).toFixed(1)}%`;
+    const ramW = `${Math.min(100, m.memPercent).toFixed(1)}%`;
+    const diskW = `${Math.min(100, m.diskPercent).toFixed(1)}%`;
+
+    document.getElementById("hud-cpu").textContent = cpuTxt;
+    document.getElementById("hud-ram").textContent = ramTxt;
+    document.getElementById("hud-disk").textContent = diskTxt;
+    document.getElementById("hud-cpu-bar").style.width = cpuW;
+    document.getElementById("hud-ram-bar").style.width = ramW;
+    document.getElementById("hud-disk-bar").style.width = diskW;
+
+    document.getElementById("mon-cpu").textContent = `${cpuTxt} • load ${m.loadAvg}`;
+    document.getElementById("mon-ram").textContent = ramTxt;
+    document.getElementById("mon-disk").textContent = diskTxt;
+    document.getElementById("mon-cpu-bar").style.width = cpuW;
+    document.getElementById("mon-ram-bar").style.width = ramW;
+    document.getElementById("mon-disk-bar").style.width = diskW;
+  } catch {}
+}
+
+export async function loadDiagnostics() {
+  try {
+    const res = await fetch(apiUrl("/api/diagnostics"));
+    if (!res.ok) return;
+    const d = await res.json();
+
+    document.getElementById("diag-procs").textContent = d.processes || "-";
+    document.getElementById("diag-services").textContent = d.services || "systemd yok / erişilemedi";
+    document.getElementById("diag-docker").textContent = d.docker || "Docker yok / erişilemedi";
+    document.getElementById("diag-disk").textContent = `${d.diskDF || ""}\n\n${d.inodeDF || ""}`.trim();
+
+    const sshd = d.sshd || {};
+    document.getElementById("diag-ssh").innerHTML =
+      `SSH Port: <strong>${escapeHtml(sshd.port || "22")}</strong> • ` +
+      `PermitRootLogin: <strong>${escapeHtml(sshd.permitRoot || "-")}</strong> • ` +
+      `PasswordAuth: <strong>${escapeHtml(sshd.passwordAuth || "-")}</strong><br>` +
+      `Active Sessions (<code>who</code>): <strong>${escapeHtml(d.who || "yok")}</strong>`;
+
+    const portsEl = document.getElementById("diag-ports");
+    portsEl.innerHTML = "";
+    for (const p of d.ports || []) {
+      const isPublic = p.addr === "0.0.0.0" || p.addr === "::";
+      const badge = document.createElement("span");
+      badge.className = `port-badge ${isPublic ? "pub" : "loc"}`;
+      badge.textContent = `${p.addr}:${p.port} (${isPublic ? "PUBLIC" : "LOCAL"})`;
+      portsEl.appendChild(badge);
+    }
+  } catch {}
+}
+
+export function runWasmBenchmark() {
+  const wasm = getWasm();
+  if (!wasm) return;
+  const out = document.getElementById("bench-result");
+  const data = new Uint8Array(1024 * 1024);
+  for (let i = 0; i < data.length; i++) data[i] = i & 0xff;
+
+  const t0 = performance.now();
+  const sha = withWasmBytes(data, (ptr, len) => {
+    wasm.compute_sha256(ptr, len);
+    return readWasmOutput();
+  });
+  const elapsed = (performance.now() - t0).toFixed(2);
+  updateWasmStats();
+  out.textContent = `1 MB SHA-256: ${elapsed} ms (${sha.slice(0, 12)}...)`;
+}
