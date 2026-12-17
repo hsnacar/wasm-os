@@ -24,6 +24,7 @@
     </div>
 
     <div class="topbar-right">
+      <span id="topbar-user" class="active-app" style="font-size:11px;"></span>
       <button id="btn-lang" class="topbar-btn" title="Dil / Language">TR</button>
       <button id="btn-control-center" class="topbar-btn icon-only" data-i18n-title="controlCenter" title="Kontrol Merkezi">
         <svg class="svg-icon svg-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2" fill="currentColor"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2" fill="currentColor"/></svg>
@@ -435,6 +436,18 @@
       <div id="info-modal-body" class="mon-kv" style="margin: 10px 0;">-</div>
       <div class="modal-actions">
         <button id="info-close" class="btn btn-primary btn-sm" data-i18n="closeBtn">Kapat</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overwrite Confirm Modal -->
+  <div id="overwrite-modal" class="modal" style="display:none;">
+    <div class="modal-card">
+      <h3 data-i18n="overwriteTitle">Üzerine Yazma Onayı</h3>
+      <p class="subtitle"><code id="overwrite-filename"></code> <span data-i18n="overwriteDesc">hedef konumda zaten mevcut. Üzerine yazılsın mı?</span></p>
+      <div class="modal-actions">
+        <button id="overwrite-cancel" class="btn btn-sm" data-i18n="cancel">İptal</button>
+        <button id="overwrite-confirm" class="btn btn-primary btn-sm" data-i18n="overwriteBtn">Üzerine Yaz</button>
       </div>
     </div>
   </div>

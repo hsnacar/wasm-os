@@ -1,4 +1,6 @@
 let wasm = null;
+let currentUser = "user";
+let currentHostname = "linux";
 let currentFileBytes = null;
 let currentFilePath = null;
 let currentTab = "text";
@@ -144,13 +146,18 @@ const I18N = {
     ctxPerms: "İzinler (chmod)",
     uploadBtn: "⬆ Yükle",
     ncModeBtn: "⇄ NC",
-    ncLocalTitle: "💻 Local (Mac)",
-    ncPickFolder: "Klasör/Dosya Seç",
-    ncPickHint: "Soldan yerel klasör veya dosya seçin, F5 ile sağdaki VPS klasörüne gönderin.",
+    ncLocalTitle: "💻 Downloads",
+    ncPickFilesBtn: "+ Dosya Seç",
+    ncPickHint: "Dosyaları buraya sürükleyin veya '+ Dosya Seç' ile ekleyin; ← ile VPS'ten indirilenler Downloads'a gider.",
     ncF5Copy: "Gönder → VPS",
+    ncF6Pull: "← VPS'ten Al",
     ncF7Mkdir: "Klasör",
     ncF8Del: "Sil",
     uploadedMsg: "dosya VPS'e yüklendi",
+    downloadedMsg: "dosya Local'e alındı",
+    overwriteTitle: "Üzerine Yazma Onayı",
+    overwriteDesc: "hedef konumda zaten mevcut. Üzerine yazılsın mı?",
+    overwriteBtn: "Üzerine Yaz",
     infoBtn: "Bilgi",
     closeBtn: "Kapat",
     subfoldersWord: "Alt Klasör",
@@ -191,6 +198,7 @@ const I18N = {
     colName: "Ad",
     colSize: "Boyut",
     colPerms: "İzinler",
+    colOwner: "Sahip",
     colAction: "İşlem",
     loading: "Yükleniyor...",
     emptyFolder: "Klasör boş",
@@ -257,13 +265,18 @@ const I18N = {
     ctxPerms: "Permissions (chmod)",
     uploadBtn: "⬆ Upload",
     ncModeBtn: "⇄ NC",
-    ncLocalTitle: "💻 Local (Mac)",
-    ncPickFolder: "Pick Folder/Files",
-    ncPickHint: "Pick local folder or files on the left, press F5 to copy to VPS on the right.",
+    ncLocalTitle: "💻 Downloads",
+    ncPickFilesBtn: "+ Pick Files",
+    ncPickHint: "Drop files here or click '+ Pick Files'; files copied with ← save to Downloads.",
     ncF5Copy: "Copy → VPS",
+    ncF6Pull: "← Copy to Local",
     ncF7Mkdir: "Mkdir",
     ncF8Del: "Delete",
     uploadedMsg: "file(s) uploaded to VPS",
+    downloadedMsg: "file(s) copied to Local",
+    overwriteTitle: "Overwrite Confirmation",
+    overwriteDesc: "already exists at destination. Overwrite it?",
+    overwriteBtn: "Overwrite",
     infoBtn: "Info",
     closeBtn: "Close",
     subfoldersWord: "Subfolders",
@@ -304,6 +317,7 @@ const I18N = {
     colName: "Name",
     colSize: "Size",
     colPerms: "Permissions",
+    colOwner: "Owner",
     colAction: "Action",
     loading: "Loading...",
     emptyFolder: "Folder is empty",
@@ -609,32 +623,50 @@ function createFileManagerWindow(initialPath = "/") {
       </aside>
       <div class="nc-local-pane" style="display:none;">
         <div class="nc-pane-header">
-          <span class="nc-local-title">${t("ncLocalTitle")}</span>
-          <button class="btn btn-sm nc-pick-btn">${t("ncPickFolder")}</button>
+          <span class="nc-local-title nc-pane-path">${t("ncLocalTitle")}</span>
+          <div style="display:flex;gap:4px;flex-shrink:0;">
+            <button class="btn btn-sm nc-local-refresh" title="↻">↻</button>
+            <button class="btn btn-sm nc-pick-files-btn">${t("ncPickFilesBtn")}</button>
+          </div>
         </div>
         <div class="nc-local-list">
           <div class="empty">${t("ncPickHint")}</div>
         </div>
       </div>
-      <div class="table-wrap">
+      <div class="nc-center-bar" style="display:none;">
+        <button class="nc-transfer-btn nc-to-vps" title="Local → VPS (F5)">→</button>
+        <button class="nc-transfer-btn nc-to-local" title="VPS → Local">←</button>
+      </div>
+      <div class="nc-right-pane">
+        <div class="nc-pane-header nc-remote-header" style="display:none;">
+          <span class="nc-remote-title nc-pane-path">🐧 VPS: ${initialPath}</span>
+          <div style="display:flex;gap:4px;flex-shrink:0;">
+            <button class="btn btn-sm nc-remote-up" title="⬆ ..">⬆ ..</button>
+            <button class="btn btn-sm nc-remote-refresh" title="↻">↻</button>
+          </div>
+        </div>
+        <div class="table-wrap">
         <table class="file-table">
           <thead>
             <tr>
               <th class="th-name sortable" data-sort="name">${t("colName")} ↕</th>
               <th class="th-size sortable" data-sort="size">${t("colSize")} ↕</th>
               <th class="th-perms sortable" data-sort="mode">${t("colPerms")} ↕</th>
+              <th class="th-owner sortable" data-sort="owner">${t("colOwner")} ↕</th>
               <th class="th-act">${t("colAction")}</th>
             </tr>
           </thead>
           <tbody class="fm-tbody">
-            <tr><td colspan="4" class="empty">${t("loading")}</td></tr>
+            <tr><td colspan="5" class="empty">${t("loading")}</td></tr>
           </tbody>
         </table>
         <div class="file-grid" style="display:none;"></div>
       </div>
+      </div>
     </div>
     <div class="nc-fn-bar" style="display:none;">
       <button class="nc-fn-btn nc-f5"><strong>F5</strong><span>${t("ncF5Copy")}</span></button>
+      <button class="nc-fn-btn nc-f6"><strong>←</strong><span>${t("ncF6Pull")}</span></button>
       <button class="nc-fn-btn nc-f7"><strong>F7</strong><span>${t("ncF7Mkdir")}</span></button>
       <button class="nc-fn-btn nc-f8"><strong>F8</strong><span>${t("ncF8Del")}</span></button>
     </div>
@@ -662,18 +694,94 @@ function createFileManagerWindow(initialPath = "/") {
     selectedRemoteItem: null,
     ncMode: false,
     localFiles: [],
+    localBridgeActive: false,
     selectedLocalIdx: -1,
+    async loadLocalDownloads() {
+      try {
+        const res = await fetch("http://127.0.0.1:9091/list");
+        if (!res.ok) throw new Error("bridge error");
+        const data = await res.json();
+        state.localBridgeActive = true;
+        state.localFiles = (data.entries || [])
+          .filter((e) => !e.isDir)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((e) => ({ name: e.name, size: e.size, fromBridge: true }));
+        state.selectedLocalIdx = state.localFiles.length ? 0 : -1;
+        section.querySelector(".nc-local-title").textContent = `💻 ${data.dir || "~/Downloads"}`;
+        state.renderLocalPane();
+      } catch {
+        state.localBridgeActive = false;
+        state.renderLocalPane();
+      }
+    },
     async uploadFiles(fileList) {
       if (!fileList || fileList.length === 0) return;
+      const existingNames = new Set(state.entries.map((e) => e.name));
+      const conflicts = Array.from(fileList).filter((f) => existingNames.has(f.name)).map((f) => f.name);
+      if (conflicts.length > 0) {
+        const ok = await confirmOverwrite(conflicts.join(", "));
+        if (!ok) return;
+      }
       const fd = new FormData();
       fd.append("dir", state.path);
-      for (const f of fileList) fd.append("file", f, f.name);
+      for (const f of fileList) {
+        if (f.fromBridge) {
+          const r = await fetch(`http://127.0.0.1:9091/file?name=${encodeURIComponent(f.name)}`);
+          if (!r.ok) continue;
+          const blob = await r.blob();
+          fd.append("file", blob, f.name);
+        } else {
+          fd.append("file", f, f.name);
+        }
+      }
       const res = await fetch("/api/upload", { method: "POST", body: fd });
       if (res.ok) {
         const d = await res.json();
         section.querySelector(".fm-status-right").textContent = `✓ ${d.uploaded} ${t("uploadedMsg")}`;
         await state.load(state.path);
+      } else {
+        const err = await res.json().catch(() => ({ error: res.statusText }));
+        section.querySelector(".fm-status-right").textContent = `✗ ${err.error || "Upload failed"}`;
+        alert(`Upload error: ${err.error || res.statusText}`);
       }
+    },
+    async downloadToLocal(item) {
+      if (!item || item.isDir) return;
+      if (state.localBridgeActive) {
+        const exists = state.localFiles.some((f) => f.name === item.name);
+        if (exists) {
+          const ok = await confirmOverwrite(item.name);
+          if (!ok) return;
+        }
+        const res = await fetch(`/api/file?path=${encodeURIComponent(item.path)}`);
+        if (!res.ok) return;
+        const blob = await res.blob();
+        const saveRes = await fetch(`http://127.0.0.1:9091/save?name=${encodeURIComponent(item.name)}`, {
+          method: "POST",
+          body: blob,
+        });
+        if (saveRes.ok) {
+          await state.loadLocalDownloads();
+          section.querySelector(".fm-status-right").textContent = `✓ 1 ${t("downloadedMsg")}`;
+          return;
+        }
+      }
+      const a = document.createElement("a");
+      a.href = `/api/file?path=${encodeURIComponent(item.path)}`;
+      a.download = item.name;
+      a.click();
+      section.querySelector(".fm-status-right").textContent = `✓ 1 ${t("downloadedMsg")}`;
+    },
+    async refreshLocalDirHandle() {
+      if (!state.localDirHandle) return;
+      const collected = [];
+      for await (const entry of state.localDirHandle.values()) {
+        if (entry.kind === "file") collected.push(await entry.getFile());
+      }
+      collected.sort((a, b) => a.name.localeCompare(b.name));
+      state.localFiles = collected;
+      state.selectedLocalIdx = collected.length ? 0 : -1;
+      state.renderLocalPane();
     },
     renderLocalPane() {
       const list = section.querySelector(".nc-local-list");
@@ -685,7 +793,7 @@ function createFileManagerWindow(initialPath = "/") {
       state.localFiles.forEach((f, idx) => {
         const row = document.createElement("div");
         row.className = `nc-local-item ${idx === state.selectedLocalIdx ? "selected-row" : ""}`;
-        row.innerHTML = `<span>📄 ${escapeHtml(f.name)}</span><span class="nc-local-size">${formatBytes(f.size)}</span>`;
+        row.innerHTML = `<span class="nc-local-name" title="${escapeHtml(f.name)}">📄 ${escapeHtml(f.name)}</span><span class="nc-local-size">${formatBytes(f.size)}</span>`;
         row.onclick = () => {
           state.selectedLocalIdx = idx;
           state.renderLocalPane();
@@ -694,27 +802,9 @@ function createFileManagerWindow(initialPath = "/") {
         list.appendChild(row);
       });
     },
-    async pickLocalFiles() {
-      if (window.showDirectoryPicker) {
-        try {
-          const dirHandle = await window.showDirectoryPicker();
-          const collected = [];
-          for await (const entry of dirHandle.values()) {
-            if (entry.kind === "file") {
-              collected.push(await entry.getFile());
-            }
-          }
-          collected.sort((a, b) => a.name.localeCompare(b.name));
-          state.localFiles = collected;
-          state.selectedLocalIdx = collected.length ? 0 : -1;
-          section.querySelector(".nc-local-title").textContent = `💻 ${dirHandle.name}`;
-          state.renderLocalPane();
-          return;
-        } catch (err) {
-          if (err.name === "AbortError") return;
-        }
-      }
-      section.querySelector(".fm-file-input").click();
+    async pickLocalFolder() {
+      state.localDirHandle = null;
+      section.querySelector(".fm-dir-input").click();
     },
     renderEntries() {
       const table = section.querySelector(".file-table");
@@ -730,6 +820,7 @@ function createFileManagerWindow(initialPath = "/") {
         let cmp = 0;
         if (state.sortBy === "size") cmp = a.size - b.size;
         else if (state.sortBy === "mode") cmp = a.modeInt - b.modeInt;
+        else if (state.sortBy === "owner") cmp = (a.owner || "").localeCompare(b.owner || "");
         else cmp = a.name.localeCompare(b.name);
         return state.sortAsc ? cmp : -cmp;
       });
@@ -778,7 +869,7 @@ function createFileManagerWindow(initialPath = "/") {
       grid.style.display = "none";
       table.style.display = "table";
       if (filtered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="4" class="empty">${t("emptyFolder")}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" class="empty">${t("emptyFolder")}</td></tr>`;
         return;
       }
 
@@ -815,6 +906,9 @@ function createFileManagerWindow(initialPath = "/") {
 
         const tdPerm = document.createElement("td");
         tdPerm.innerHTML = `<span class="perm-badge">${item.modeOctal.slice(-3)}</span>`;
+
+        const tdOwner = document.createElement("td");
+        tdOwner.innerHTML = `<span class="perm-badge" style="color:${item.owner === currentUser ? "#3fb950" : item.owner === "root" ? "#f85149" : "#8b949e"}">${escapeHtml(item.owner || "-")}</span>`;
 
         const tdAct = document.createElement("td");
         tdAct.style.display = "flex";
@@ -858,7 +952,7 @@ function createFileManagerWindow(initialPath = "/") {
         };
 
         tdAct.append(btnChmod, btnRename, btnDel);
-        tr.append(tdName, tdSize, tdPerm, tdAct);
+        tr.append(tdName, tdSize, tdPerm, tdOwner, tdAct);
         tbody.appendChild(tr);
       }
     },
@@ -866,8 +960,9 @@ function createFileManagerWindow(initialPath = "/") {
       state.path = path || "/";
       state.selectedName = "";
       section.querySelector(".fm-path").textContent = state.path;
+      section.querySelector(".nc-remote-title").textContent = `🐧 ${currentUser}@${currentHostname}: ${state.path}`;
       const tbody = section.querySelector(".fm-tbody");
-      tbody.innerHTML = `<tr><td colspan="4" class="empty">${t("loading")}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="empty">${t("loading")}</td></tr>`;
 
       const res = await fetch(`/api/list?path=${encodeURIComponent(state.path)}`);
       const data = await res.json();
@@ -889,6 +984,7 @@ function createFileManagerWindow(initialPath = "/") {
       section.querySelector(".th-name").textContent = `${t("colName")} ↕`;
       section.querySelector(".th-size").textContent = `${t("colSize")} ↕`;
       section.querySelector(".th-perms").textContent = `${t("colPerms")} ↕`;
+      section.querySelector(".th-owner").textContent = `${t("colOwner")} ↕`;
       section.querySelector(".th-act").textContent = t("colAction");
       state.load(state.path);
     },
@@ -947,14 +1043,41 @@ function createFileManagerWindow(initialPath = "/") {
     state.ncMode = !state.ncMode;
     section.querySelector(".files-sidebar").style.display = state.ncMode ? "none" : "flex";
     section.querySelector(".nc-local-pane").style.display = state.ncMode ? "flex" : "none";
+    section.querySelector(".nc-center-bar").style.display = state.ncMode ? "flex" : "none";
+    section.querySelector(".nc-remote-header").style.display = state.ncMode ? "flex" : "none";
     section.querySelector(".nc-fn-bar").style.display = state.ncMode ? "flex" : "none";
-    if (state.ncMode && section.offsetWidth < 760) section.style.width = "780px";
+    if (state.ncMode && section.offsetWidth < 780) section.style.width = "820px";
+    if (state.ncMode) state.loadLocalDownloads();
   };
-  section.querySelector(".nc-pick-btn").onclick = () => state.pickLocalFiles();
-  section.querySelector(".nc-f5").onclick = () => {
+  section.querySelector(".nc-local-refresh").onclick = () => state.loadLocalDownloads();
+  section.querySelector(".nc-remote-refresh").onclick = () => state.load(state.path);
+  section.querySelector(".nc-remote-up").onclick = () => section.querySelector(".fm-up").click();
+  section.querySelector(".nc-pick-files-btn").onclick = () => section.querySelector(".fm-file-input").click();
+  const localPane = section.querySelector(".nc-local-pane");
+  localPane.addEventListener("dragover", (e) => { e.preventDefault(); localPane.classList.add("drag-over"); });
+  localPane.addEventListener("dragleave", () => localPane.classList.remove("drag-over"));
+  localPane.addEventListener("drop", (e) => {
+    e.preventDefault();
+    localPane.classList.remove("drag-over");
+    if (e.dataTransfer?.files?.length) {
+      state.localFiles = Array.from(e.dataTransfer.files);
+      state.selectedLocalIdx = 0;
+      state.renderLocalPane();
+    }
+  });
+  const pushSelectedToVps = () => {
     const f = state.localFiles[state.selectedLocalIdx];
-    if (f) state.uploadFiles([f]);
+    if (f && !f.downloadedOnly) state.uploadFiles([f]);
   };
+  const pullSelectedToLocal = () => {
+    if (state.selectedRemoteItem && !state.selectedRemoteItem.isDir) {
+      state.downloadToLocal(state.selectedRemoteItem);
+    }
+  };
+  section.querySelector(".nc-to-vps").onclick = pushSelectedToVps;
+  section.querySelector(".nc-to-local").onclick = pullSelectedToLocal;
+  section.querySelector(".nc-f5").onclick = pushSelectedToVps;
+  section.querySelector(".nc-f6").onclick = pullSelectedToLocal;
   section.querySelector(".nc-f7").onclick = () => {
     activeFileMgrId = winId;
     openCreateModal("folder");
@@ -1068,12 +1191,15 @@ async function loadSysInfo() {
   try {
     const res = await fetch("/api/sysinfo");
     const info = await res.json();
-    pill.textContent = `${info.distro} (${info.arch}) • ${info.hostname}`;
+    currentUser = info.user || "user";
+    currentHostname = info.hostname || "linux";
+    pill.textContent = `${info.distro} (${info.arch}) • ${currentUser}@${currentHostname}`;
+    document.getElementById("topbar-user").textContent = `${currentUser}@${currentHostname}`;
     document.getElementById("hud-os").textContent = `${info.distro} (${info.arch})`;
-    document.getElementById("hud-host").textContent = info.hostname;
+    document.getElementById("hud-host").textContent = `${currentUser}@${currentHostname}`;
     mon.innerHTML =
       `OS: <strong>${info.distro}</strong> (${info.os}/${info.arch})<br>` +
-      `Host: <strong>${info.hostname}</strong> • Root: <strong>${info.root}</strong>`;
+      `User/Host: <strong>${currentUser}@${currentHostname}</strong> • Root: <strong>${info.root}</strong>`;
   } catch {
     pill.textContent = "Offline";
     mon.textContent = "Offline";
@@ -1646,6 +1772,20 @@ function openItemContextMenu(x, y, winId, state, item) {
     action: () => { activeFileMgrId = winId; deleteEntry(item.path, item.name); },
   });
   showContextMenu(x, y, items);
+}
+
+function confirmOverwrite(filename) {
+  return new Promise((resolve) => {
+    document.getElementById("overwrite-filename").textContent = filename;
+    const modal = document.getElementById("overwrite-modal");
+    modal.style.display = "flex";
+    const done = (val) => {
+      modal.style.display = "none";
+      resolve(val);
+    };
+    document.getElementById("overwrite-cancel").onclick = () => done(false);
+    document.getElementById("overwrite-confirm").onclick = () => done(true);
+  });
 }
 
 async function openInfoModal(path) {

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -35,11 +36,13 @@ type FileEntry struct {
 	ModeOctal  string `json:"modeOctal"`
 	ModeInt    uint32 `json:"modeInt"`
 	PermString string `json:"permString"`
+	Owner      string `json:"owner"`
 	ModTime    int64  `json:"modTime"`
 }
 
 type SysInfo struct {
 	Hostname string `json:"hostname"`
+	User     string `json:"user"`
 	OS       string `json:"os"`
 	Arch     string `json:"arch"`
 	Distro   string `json:"distro"`
@@ -292,6 +295,7 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	uidCache := map[uint32]string{}
 	result := make([]FileEntry, 0, len(entries))
 	for _, entry := range entries {
 		info, err := entry.Info()
@@ -299,6 +303,20 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		perm := info.Mode().Perm()
+		owner := "-"
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if cached, exists := uidCache[st.Uid]; exists {
+				owner = cached
+			} else {
+				uidStr := strconv.FormatUint(uint64(st.Uid), 10)
+				if u, err := user.LookupId(uidStr); err == nil && u.Username != "" {
+					owner = u.Username
+				} else {
+					owner = uidStr
+				}
+				uidCache[st.Uid] = owner
+			}
+		}
 		relPath, _ := filepath.Rel(workspaceRoot, filepath.Join(target, entry.Name()))
 		relPath = "/" + filepath.ToSlash(relPath)
 		result = append(result, FileEntry{
@@ -309,6 +327,7 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 			ModeOctal:  fmt.Sprintf("%04o", perm),
 			ModeInt:    uint32(perm),
 			PermString: info.Mode().String(),
+			Owner:      owner,
 			ModTime:    info.ModTime().Unix(),
 		})
 	}
@@ -594,6 +613,10 @@ func handleInfo(w http.ResponseWriter, r *http.Request) {
 
 func handleSysInfo(w http.ResponseWriter, r *http.Request) {
 	hostname, _ := os.Hostname()
+	curUser := "unknown"
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		curUser = u.Username
+	}
 	distro := runtime.GOOS
 	if data, err := os.ReadFile("/etc/os-release"); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
@@ -605,6 +628,7 @@ func handleSysInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, SysInfo{
 		Hostname: hostname,
+		User:     curUser,
 		OS:       runtime.GOOS,
 		Arch:     runtime.GOARCH,
 		Distro:   distro,
