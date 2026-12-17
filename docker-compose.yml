@@ -1,0 +1,11 @@
+services:
+  linux-explorer:
+    build: .
+    container_name: wasm-linux-explorer
+    ports:
+      - "8080:8080"
+    volumes:
+      - explorer_workspace:/workspace
+
+volumes:
+  explorer_workspace:

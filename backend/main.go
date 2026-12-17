@@ -1,0 +1,1327 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+var workspaceRoot string
+var webRoot string
+
+type FileEntry struct {
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	IsDir      bool   `json:"isDir"`
+	Size       int64  `json:"size"`
+	ModeOctal  string `json:"modeOctal"`
+	ModeInt    uint32 `json:"modeInt"`
+	PermString string `json:"permString"`
+	ModTime    int64  `json:"modTime"`
+}
+
+type SysInfo struct {
+	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Distro   string `json:"distro"`
+	Root     string `json:"root"`
+}
+
+type ListeningPort struct {
+	Port  int    `json:"port"`
+	Addr  string `json:"addr"`
+	Proto string `json:"proto"`
+}
+
+var demoMu sync.Mutex
+var demoStarted bool
+
+var cpuMu sync.Mutex
+var prevCPUTotal uint64
+var prevCPUIdle uint64
+
+func readCPUPercent() (float64, string) {
+	data, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, ""
+	}
+	var total, idle uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "cpu ") {
+			fields := strings.Fields(line)
+			for i := 1; i < len(fields); i++ {
+				v, _ := strconv.ParseUint(fields[i], 10, 64)
+				total += v
+				if i == 4 || i == 5 { // idle + iowait
+					idle += v
+				}
+			}
+			break
+		}
+	}
+
+	cpuMu.Lock()
+	defer cpuMu.Unlock()
+	pct := 0.0
+	if prevCPUTotal > 0 && total > prevCPUTotal {
+		dt := float64(total - prevCPUTotal)
+		di := float64(idle - prevCPUIdle)
+		if dt > 0 {
+			pct = ((dt - di) / dt) * 100.0
+		}
+	}
+	prevCPUTotal = total
+	prevCPUIdle = idle
+
+	load := ""
+	if ldata, err := os.ReadFile("/proc/loadavg"); err == nil {
+		lf := strings.Fields(string(ldata))
+		if len(lf) >= 3 {
+			load = strings.Join(lf[:3], " ")
+		}
+	}
+	return pct, load
+}
+
+func readMemInfo() (usedMB float64, totalMB float64, pct float64) {
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, 0, 0
+	}
+	var totalKB, availKB uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				totalKB, _ = strconv.ParseUint(f[1], 10, 64)
+			}
+		} else if strings.HasPrefix(line, "MemAvailable:") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				availKB, _ = strconv.ParseUint(f[1], 10, 64)
+			}
+		}
+	}
+	if totalKB == 0 {
+		return 0, 0, 0
+	}
+	usedKB := totalKB - availKB
+	return float64(usedKB) / 1024.0, float64(totalKB) / 1024.0, (float64(usedKB) / float64(totalKB)) * 100.0
+}
+
+func readDiskInfo(path string) (usedGB float64, totalGB float64, pct float64) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil || st.Blocks == 0 {
+		return 0, 0, 0
+	}
+	totalBytes := float64(st.Blocks) * float64(st.Bsize)
+	availBytes := float64(st.Bavail) * float64(st.Bsize)
+	usedBytes := totalBytes - availBytes
+	gb := 1024.0 * 1024.0 * 1024.0
+	return usedBytes / gb, totalBytes / gb, (usedBytes / totalBytes) * 100.0
+}
+
+func handleMetrics(w http.ResponseWriter, r *http.Request) {
+	cpuPct, load := readCPUPercent()
+	memUsed, memTotal, memPct := readMemInfo()
+	diskUsed, diskTotal, diskPct := readDiskInfo(workspaceRoot)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cpuPercent":  cpuPct,
+		"cpuCores":    runtime.NumCPU(),
+		"loadAvg":     load,
+		"memUsedMB":   memUsed,
+		"memTotalMB":  memTotal,
+		"memPercent":  memPct,
+		"diskUsedGB":  diskUsed,
+		"diskTotalGB": diskTotal,
+		"diskPercent": diskPct,
+	})
+}
+
+func runReadOnlyCmd(timeout time.Duration, name string, args ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	out, err := cmd.CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if err != nil && s == "" {
+		return err.Error()
+	}
+	return s
+}
+
+func readSSHDSummary() map[string]string {
+	res := map[string]string{
+		"port":           "22 (default)",
+		"permitRoot":     "unknown",
+		"passwordAuth":   "unknown",
+	}
+	data, err := os.ReadFile("/etc/ssh/sshd_config")
+	if err != nil {
+		return res
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		switch strings.ToLower(f[0]) {
+		case "port":
+			res["port"] = f[1]
+		case "permitrootlogin":
+			res["permitRoot"] = f[1]
+		case "passwordauthentication":
+			res["passwordAuth"] = f[1]
+		}
+	}
+	return res
+}
+
+func handleDiagnostics(w http.ResponseWriter, r *http.Request) {
+	// 1. Top processes (GNU ps on Ubuntu vs BusyBox ps on Alpine)
+	procs := runReadOnlyCmd(3*time.Second, "sh", "-c", "ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu 2>/dev/null | head -n 21 || ps -o pid,user,comm 2>/dev/null | head -n 21")
+
+	// 2. Systemd failed & active services (if available)
+	services := ""
+	if _, err := exec.LookPath("systemctl"); err == nil {
+		services = runReadOnlyCmd(3*time.Second, "sh", "-c", "systemctl list-units --type=service --state=running,failed --no-pager --no-legend 2>/dev/null | head -n 25")
+	}
+
+	// 3. Docker containers (read-only)
+	dockerOut := ""
+	if _, err := exec.LookPath("docker"); err == nil {
+		dockerOut = runReadOnlyCmd(3*time.Second, "sh", "-c", "docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' 2>&1 | head -n 30")
+	}
+
+	// 4. Disk & Inode health
+	diskDF := runReadOnlyCmd(2*time.Second, "sh", "-c", "df -hP 2>/dev/null | head -n 15")
+	inodeDF := runReadOnlyCmd(2*time.Second, "sh", "-c", "df -iP 2>/dev/null | head -n 15")
+
+	// 5. Active sessions & SSH config summary
+	whoOut := runReadOnlyCmd(2*time.Second, "who")
+	sshd := readSSHDSummary()
+
+	// 6. Listening ports
+	seen := map[int]bool{}
+	var ports []ListeningPort
+	for _, p := range append(parseProcNetTCP("/proc/net/tcp", "tcp"), parseProcNetTCP("/proc/net/tcp6", "tcp6")...) {
+		if !seen[p.Port] {
+			seen[p.Port] = true
+			ports = append(ports, p)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"processes": procs,
+		"services":  services,
+		"docker":    dockerOut,
+		"diskDF":    diskDF,
+		"inodeDF":   inodeDF,
+		"who":       whoOut,
+		"sshd":      sshd,
+		"ports":     ports,
+	})
+}
+
+func safePath(rel string) (string, error) {
+	cleaned := filepath.Clean("/" + rel)
+	target := filepath.Join(workspaceRoot, cleaned)
+	absRoot, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	prefix := absRoot
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	if absTarget != absRoot && !strings.HasPrefix(absTarget, prefix) {
+		return "", fmt.Errorf("invalid path outside workspace")
+	}
+	return absTarget, nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func handleList(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	target, err := safePath(rel)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	result := make([]FileEntry, 0, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		perm := info.Mode().Perm()
+		relPath, _ := filepath.Rel(workspaceRoot, filepath.Join(target, entry.Name()))
+		relPath = "/" + filepath.ToSlash(relPath)
+		result = append(result, FileEntry{
+			Name:       entry.Name(),
+			Path:       relPath,
+			IsDir:      entry.IsDir(),
+			Size:       info.Size(),
+			ModeOctal:  fmt.Sprintf("%04o", perm),
+			ModeInt:    uint32(perm),
+			PermString: info.Mode().String(),
+			ModTime:    info.ModTime().Unix(),
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":    filepath.ToSlash(filepath.Clean("/" + rel)),
+		"entries": result,
+	})
+}
+
+func handleMkdir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	target, err := safePath(req.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := os.MkdirAll(target, 0755); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleTouch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	target, err := safePath(req.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	mode := os.FileMode(0644)
+	if info, err := os.Stat(target); err == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := os.WriteFile(target, []byte(req.Content), mode); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleRename(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		OldPath string `json:"oldPath"`
+		NewPath string `json:"newPath"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	src, err := safePath(req.OldPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	dst, err := safePath(req.NewPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	absRoot, _ := filepath.Abs(workspaceRoot)
+	if src == absRoot || dst == absRoot {
+		writeErr(w, http.StatusBadRequest, "cannot rename workspace root")
+		return
+	}
+	if err := os.Rename(src, dst); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	target, err := safePath(req.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	absRoot, _ := filepath.Abs(workspaceRoot)
+	if target == absRoot {
+		writeErr(w, http.StatusBadRequest, "cannot delete workspace root")
+		return
+	}
+	if err := os.RemoveAll(target); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleChmod(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	target, err := safePath(req.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	parsed, err := strconv.ParseUint(strings.TrimSpace(req.Mode), 8, 32)
+	if err != nil || parsed > 0777 {
+		writeErr(w, http.StatusBadRequest, "invalid octal mode (expected 0000-0777)")
+		return
+	}
+	if err := os.Chmod(target, os.FileMode(parsed)); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid multipart form")
+		return
+	}
+	dirRel := r.FormValue("dir")
+	targetDir, err := safePath(dirRel)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	files := r.MultipartForm.File["file"]
+	if len(files) == 0 {
+		writeErr(w, http.StatusBadRequest, "no file provided")
+		return
+	}
+	uploaded := 0
+	for _, fh := range files {
+		src, err := fh.Open()
+		if err != nil {
+			continue
+		}
+		cleanName := filepath.Base(fh.Filename)
+		if cleanName == "" || cleanName == "." || cleanName == ".." {
+			_ = src.Close()
+			continue
+		}
+		dstPath := filepath.Join(targetDir, cleanName)
+		dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+		if err != nil {
+			_ = src.Close()
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_, copyErr := io.Copy(dst, io.LimitReader(src, 64<<20))
+		_ = dst.Close()
+		_ = src.Close()
+		if copyErr != nil {
+			writeErr(w, http.StatusInternalServerError, copyErr.Error())
+			return
+		}
+		uploaded++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "uploaded": uploaded})
+}
+
+func handleFile(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	target, err := safePath(rel)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if info.IsDir() {
+		writeErr(w, http.StatusBadRequest, "path is a directory")
+		return
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer f.Close()
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-File-Mode", fmt.Sprintf("%04o", info.Mode().Perm()))
+	w.Header().Set("X-File-Size", strconv.FormatInt(info.Size(), 10))
+	// Cap single-file read at 16 MB for browser memory safety
+	_, _ = io.Copy(w, io.LimitReader(f, 16*1024*1024))
+}
+
+func handleInfo(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	target, err := safePath(rel)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	dirCount := 0
+	fileCount := 0
+	var totalSize int64
+	if info.IsDir() {
+		if entries, err := os.ReadDir(target); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					dirCount++
+				} else {
+					fileCount++
+					if fi, err := e.Info(); err == nil {
+						totalSize += fi.Size()
+					}
+				}
+			}
+		}
+	} else {
+		totalSize = info.Size()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":      info.Name(),
+		"path":      filepath.ToSlash(filepath.Clean("/" + rel)),
+		"isDir":     info.IsDir(),
+		"modeOctal": fmt.Sprintf("%03o", info.Mode().Perm()),
+		"size":      info.Size(),
+		"dirCount":  dirCount,
+		"fileCount": fileCount,
+		"totalSize": totalSize,
+		"modTime":   info.ModTime().Unix(),
+	})
+}
+
+func handleSysInfo(w http.ResponseWriter, r *http.Request) {
+	hostname, _ := os.Hostname()
+	distro := runtime.GOOS
+	if data, err := os.ReadFile("/etc/os-release"); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "PRETTY_NAME=") {
+				distro = strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), "\"")
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, SysInfo{
+		Hostname: hostname,
+		OS:       runtime.GOOS,
+		Arch:     runtime.GOARCH,
+		Distro:   distro,
+		Root:     workspaceRoot,
+	})
+}
+
+func parseProcNetTCP(path string, proto string) []ListeningPort {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []ListeningPort
+	lines := strings.Split(string(data), "\n")
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || fields[3] != "0A" { // 0A = TCP_LISTEN
+			continue
+		}
+		parts := strings.Split(fields[1], ":")
+		if len(parts) != 2 {
+			continue
+		}
+		portVal, err := strconv.ParseInt(parts[1], 16, 32)
+		if err != nil || portVal <= 0 {
+			continue
+		}
+		addr := "127.0.0.1"
+		if rawIP, err := hex.DecodeString(parts[0]); err == nil && len(rawIP) == 4 {
+			addr = fmt.Sprintf("%d.%d.%d.%d", rawIP[3], rawIP[2], rawIP[1], rawIP[0])
+		} else if len(parts[0]) == 32 {
+			addr = "::"
+		}
+		out = append(out, ListeningPort{Port: int(portVal), Addr: addr, Proto: proto})
+	}
+	return out
+}
+
+func handlePorts(w http.ResponseWriter, r *http.Request) {
+	seen := map[int]bool{}
+	var ports []ListeningPort
+	for _, p := range append(parseProcNetTCP("/proc/net/tcp", "tcp"), parseProcNetTCP("/proc/net/tcp6", "tcp6")...) {
+		if !seen[p.Port] {
+			seen[p.Port] = true
+			ports = append(ports, p)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ports": ports})
+}
+
+func handleStartDemo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	demoMu.Lock()
+	defer demoMu.Unlock()
+	if !demoStarted {
+		demoStarted = true
+		go func() {
+			demoMux := http.NewServeMux()
+			demoMux.HandleFunc("/", func(dw http.ResponseWriter, dr *http.Request) {
+				dw.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = fmt.Fprintf(dw, `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Localhost:8000 Demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 28px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; max-width: 560px; }
+  .badge { display: inline-block; background: #10b98122; color: #34d399; border: 1px solid #34d39955; padding: 3px 10px; border-radius: 999px; font-size: 12px; }
+  code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #38bdf8; }
+</style></head>
+<body>
+  <div class="card">
+    <span class="badge">● 127.0.0.1:8000 (Sadece Yerel)</span>
+    <h2>Merhaba! Bu servis dışarıya kapalı 🚀</h2>
+    <p>Bu sayfa Docker container içinde yalnızca <code>127.0.0.1:8000</code> adresinde çalışıyor.</p>
+    <p>WasmOS Reverse Proxy üzerinden doğrudan iç tarayıcınızda görüntülüyorsunuz.</p>
+    <p>İstek yolu: <code>%s</code></p>
+  </div>
+</body></html>`, dr.URL.Path)
+			})
+			log.Printf("Demo local service listening on 127.0.0.1:8000")
+			_ = http.ListenAndServe("127.0.0.1:8000", demoMux)
+		}()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "port": 8000})
+}
+
+func handleProxy(w http.ResponseWriter, r *http.Request) {
+	// Path format: /proxy/<port>/...
+	trimmed := strings.TrimPrefix(r.URL.Path, "/proxy/")
+	parts := strings.SplitN(trimmed, "/", 2)
+	port, err := strconv.Atoi(parts[0])
+	if err != nil || port < 1 || port > 65535 || port == 8080 || port == 22 {
+		writeErr(w, http.StatusBadRequest, "invalid or restricted target port")
+		return
+	}
+	subPath := "/"
+	if len(parts) == 2 {
+		subPath = "/" + parts[1]
+	}
+
+	targetURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
+	proxy := httputil.NewSingleHostReverseProxy(targetURL)
+	origDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		origDirector(req)
+		req.URL.Path = subPath
+		req.Host = targetURL.Host
+	}
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		// Prevent external redirects escaping localhost
+		if loc := resp.Header.Get("Location"); loc != "" {
+			if u, err := url.Parse(loc); err == nil && u.IsAbs() {
+				host := u.Hostname()
+				if host != "127.0.0.1" && host != "localhost" {
+					return fmt.Errorf("blocked external redirect to %s", host)
+				}
+				if u.Port() == strconv.Itoa(port) {
+					resp.Header.Set("Location", fmt.Sprintf("/proxy/%d%s", port, u.RequestURI()))
+				} else {
+					return fmt.Errorf("blocked cross-port redirect")
+				}
+			}
+		}
+		// Restrict proxied content from loading external resources or escaping frame
+		resp.Header.Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-ancestors 'self';")
+		resp.Header.Set("X-Content-Type-Options", "nosniff")
+		return nil
+	}
+	proxy.ErrorHandler = func(pw http.ResponseWriter, pr *http.Request, perr error) {
+		pw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		pw.WriteHeader(http.StatusBadGateway)
+		_, _ = fmt.Fprintf(pw, `<body style="font-family:system-ui;background:#0d1117;color:#e6edf3;padding:24px;">
+			<h3>127.0.0.1:%d bağlanılamadı / engellendi</h3>
+			<p style="color:#8b949e;"><code>%s</code></p>
+		</body>`, port, perr.Error())
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+// ============================================================
+// Terminal Execution & Autocomplete
+// ============================================================
+func execInWorkspace(cwdRel string, command string) (stdout string, stderr string, exitCode int, newCwd string) {
+	dir, err := safePath(cwdRel)
+	if err != nil {
+		dir = workspaceRoot
+	}
+	if _, err := os.Stat(dir); err != nil {
+		dir = workspaceRoot
+	}
+
+	shell := "/bin/zsh"
+	if _, err := os.Stat(shell); err != nil {
+		shell = "/bin/sh"
+	}
+
+	// Wrap command to capture final pwd via a unique marker
+	marker := "__WASMOS_PWD_MARKER__"
+	wrapped := fmt.Sprintf("%s\n__ec=$?\necho \"\"\necho \"%s$(pwd)\"\nexit $__ec", command, marker)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, shell, "-c", wrapped)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "HOME=/root")
+
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+
+	err = cmd.Run()
+	exitCode = 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+
+	rawOut := outBuf.String()
+	newCwd = cwdRel
+	if idx := strings.LastIndex(rawOut, marker); idx != -1 {
+		after := strings.TrimSpace(rawOut[idx+len(marker):])
+		rawOut = strings.TrimRight(rawOut[:idx], "\r\n")
+		if rel, rerr := filepath.Rel(workspaceRoot, after); rerr == nil {
+			slashed := filepath.ToSlash(rel)
+			if slashed == "." {
+				newCwd = "/"
+			} else if !strings.HasPrefix(slashed, "..") {
+				newCwd = "/" + slashed
+			}
+		}
+	}
+	return rawOut, errBuf.String(), exitCode, newCwd
+}
+
+func handleTermExec(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Cwd     string `json:"cwd"`
+		Command string `json:"command"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	stdout, stderr, code, newCwd := execInWorkspace(req.Cwd, req.Command)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stdout":   stdout,
+		"stderr":   stderr,
+		"exitCode": code,
+		"cwd":      newCwd,
+	})
+}
+
+func handleTermComplete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Cwd    string `json:"cwd"`
+		Prefix string `json:"prefix"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	dir, err := safePath(req.Cwd)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"matches": []string{}})
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"matches": []string{}})
+		return
+	}
+	var matches []string
+	for _, e := range entries {
+		name := e.Name()
+		if req.Prefix == "" || strings.HasPrefix(name, req.Prefix) {
+			if e.IsDir() {
+				name += "/"
+			}
+			matches = append(matches, name)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"matches": matches})
+}
+
+// ============================================================
+// MCP (Model Context Protocol) JSON-RPC 2.0 Server (/mcp)
+// ============================================================
+type mcpRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+func mcpResult(w http.ResponseWriter, id any, result any) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"result":  result,
+	})
+}
+
+func mcpError(w http.ResponseWriter, id any, code int, msg string) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error":   map[string]any{"code": code, "message": msg},
+	})
+}
+
+func handleMCP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required for MCP JSON-RPC")
+		return
+	}
+	var req mcpRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		mcpError(w, nil, -32700, "Parse error")
+		return
+	}
+
+	switch req.Method {
+	case "initialize":
+		mcpResult(w, req.ID, map[string]any{
+			"protocolVersion": "2024-11-05",
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "wasmos-mcp", "version": "1.0.0"},
+		})
+	case "notifications/initialized":
+		w.WriteHeader(http.StatusNoContent)
+	case "tools/list":
+		tools := []map[string]any{
+			{
+				"name":        "list_files",
+				"description": "List files and permissions inside the WasmOS Linux workspace",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string", "description": "Directory path (default /)"}},
+				},
+			},
+			{
+				"name":        "read_file",
+				"description": "Read the text content of a file in /workspace",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}},
+					"required":   []string{"path"},
+				},
+			},
+			{
+				"name":        "write_file",
+				"description": "Create or overwrite a file in /workspace",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}, "content": map[string]any{"type": "string"}},
+					"required":   []string{"path", "content"},
+				},
+			},
+			{
+				"name":        "mkdir",
+				"description": "Create a directory in /workspace",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}},
+					"required":   []string{"path"},
+				},
+			},
+			{
+				"name":        "delete_path",
+				"description": "Delete a file or directory in /workspace",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}},
+					"required":   []string{"path"},
+				},
+			},
+			{
+				"name":        "chmod",
+				"description": "Change Unix octal permissions (e.g. 0755) on a path",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}, "mode": map[string]any{"type": "string"}},
+					"required":   []string{"path", "mode"},
+				},
+			},
+			{
+				"name":        "run_command",
+				"description": "Execute a Linux shell command inside the WasmOS container",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"command": map[string]any{"type": "string"}, "cwd": map[string]any{"type": "string"}},
+					"required":   []string{"command"},
+				},
+			},
+			{
+				"name":        "list_ports",
+				"description": "List listening TCP ports inside the Linux container",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+		}
+		mcpResult(w, req.ID, map[string]any{"tools": tools})
+	case "tools/call":
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			mcpError(w, req.ID, -32602, "Invalid params")
+			return
+		}
+		text, isErr := dispatchMCPTool(params.Name, params.Arguments)
+		mcpResult(w, req.ID, map[string]any{
+			"content": []map[string]any{{"type": "text", "text": text}},
+			"isError": isErr,
+		})
+	default:
+		mcpError(w, req.ID, -32601, "Method not found")
+	}
+}
+
+func dispatchMCPTool(name string, args map[string]any) (string, bool) {
+	strArg := func(k string) string {
+		if v, ok := args[k].(string); ok {
+			return v
+		}
+		return ""
+	}
+	switch name {
+	case "list_files":
+		p := strArg("path")
+		target, err := safePath(p)
+		if err != nil {
+			return err.Error(), true
+		}
+		entries, err := os.ReadDir(target)
+		if err != nil {
+			return err.Error(), true
+		}
+		var lines []string
+		for _, e := range entries {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("%s %8d %s", info.Mode().String(), info.Size(), e.Name()))
+		}
+		return strings.Join(lines, "\n"), false
+	case "read_file":
+		target, err := safePath(strArg("path"))
+		if err != nil {
+			return err.Error(), true
+		}
+		data, err := os.ReadFile(target)
+		if err != nil {
+			return err.Error(), true
+		}
+		return string(data), false
+	case "write_file":
+		target, err := safePath(strArg("path"))
+		if err != nil {
+			return err.Error(), true
+		}
+		if err := os.WriteFile(target, []byte(strArg("content")), 0644); err != nil {
+			return err.Error(), true
+		}
+		return "File written successfully", false
+	case "mkdir":
+		target, err := safePath(strArg("path"))
+		if err != nil {
+			return err.Error(), true
+		}
+		if err := os.MkdirAll(target, 0755); err != nil {
+			return err.Error(), true
+		}
+		return "Directory created", false
+	case "delete_path":
+		target, err := safePath(strArg("path"))
+		if err != nil {
+			return err.Error(), true
+		}
+		absRoot, _ := filepath.Abs(workspaceRoot)
+		if target == absRoot {
+			return "Cannot delete workspace root", true
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return err.Error(), true
+		}
+		return "Deleted", false
+	case "chmod":
+		target, err := safePath(strArg("path"))
+		if err != nil {
+			return err.Error(), true
+		}
+		parsed, err := strconv.ParseUint(strings.TrimSpace(strArg("mode")), 8, 32)
+		if err != nil || parsed > 0777 {
+			return "Invalid octal mode", true
+		}
+		if err := os.Chmod(target, os.FileMode(parsed)); err != nil {
+			return err.Error(), true
+		}
+		return "Permissions updated", false
+	case "run_command":
+		cwd := strArg("cwd")
+		if cwd == "" {
+			cwd = "/"
+		}
+		out, errOut, code, newCwd := execInWorkspace(cwd, strArg("command"))
+		res := fmt.Sprintf("cwd: %s\nexitCode: %d\nstdout:\n%s", newCwd, code, out)
+		if errOut != "" {
+			res += "\nstderr:\n" + errOut
+		}
+		return res, code != 0
+	case "list_ports":
+		var out []string
+		for _, p := range parseProcNetTCP("/proc/net/tcp", "tcp") {
+			out = append(out, fmt.Sprintf("%s:%d (%s)", p.Addr, p.Port, p.Proto))
+		}
+		return strings.Join(out, "\n"), false
+	default:
+		return "Unknown tool: " + name, true
+	}
+}
+
+// ============================================================
+// Portable Profile & Workspace Bundle (Background Infrastructure)
+// ============================================================
+var profileFilePath = "/app/wasmos-profile.json"
+var profileMu sync.Mutex
+
+func handleProfileState(w http.ResponseWriter, r *http.Request) {
+	profileMu.Lock()
+	defer profileMu.Unlock()
+
+	switch r.Method {
+	case http.MethodGet:
+		data, err := os.ReadFile(profileFilePath)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"schemaVersion": 1, "empty": true})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	case http.MethodPost:
+		body, err := io.ReadAll(io.LimitReader(r.Body, 2*1024*1024))
+		if err != nil || !json.Valid(body) {
+			writeErr(w, http.StatusBadRequest, "invalid JSON profile")
+			return
+		}
+		if err := os.WriteFile(profileFilePath, body, 0600); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "GET or POST required")
+	}
+}
+
+func handleBundleExport(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"wasmos-backup.tar.gz\"")
+
+	gw := gzip.NewWriter(w)
+	defer gw.Close()
+	tw := tar.NewWriter(gw)
+	defer tw.Close()
+
+	// 1. Include profile.json if present
+	profileMu.Lock()
+	if pdata, err := os.ReadFile(profileFilePath); err == nil {
+		_ = tw.WriteHeader(&tar.Header{
+			Name: "profile.json",
+			Mode: 0600,
+			Size: int64(len(pdata)),
+		})
+		_, _ = tw.Write(pdata)
+	}
+	profileMu.Unlock()
+
+	// 2. Walk /workspace and preserve permissions
+	_ = filepath.Walk(workspaceRoot, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(workspaceRoot, path)
+		if err != nil || rel == "." {
+			return nil
+		}
+		tarName := "workspace/" + filepath.ToSlash(rel)
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return nil
+		}
+		hdr.Name = tarName
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			f, err := os.Open(path)
+			if err != nil {
+				return nil
+			}
+			_, _ = io.Copy(tw, f)
+			_ = f.Close()
+		}
+		return nil
+	})
+}
+
+func handleBundleImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	gr, err := gzip.NewReader(io.LimitReader(r.Body, 64*1024*1024))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid gzip stream")
+		return
+	}
+	defer gr.Close()
+	tr := tar.NewReader(gr)
+
+	restoredFiles := 0
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "corrupt tar archive")
+			return
+		}
+		cleanName := filepath.ToSlash(filepath.Clean("/" + hdr.Name))
+		if cleanName == "/profile.json" {
+			pdata, err := io.ReadAll(io.LimitReader(tr, 2*1024*1024))
+			if err == nil && json.Valid(pdata) {
+				profileMu.Lock()
+				_ = os.WriteFile(profileFilePath, pdata, 0600)
+				profileMu.Unlock()
+			}
+			continue
+		}
+		if !strings.HasPrefix(cleanName, "/workspace/") {
+			continue
+		}
+		rel := strings.TrimPrefix(cleanName, "/workspace/")
+		target, err := safePath(rel)
+		if err != nil {
+			continue
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			_ = os.MkdirAll(target, os.FileMode(hdr.Mode)&0777)
+		} else if hdr.Typeflag == tar.TypeReg {
+			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0777)
+			if err != nil {
+				continue
+			}
+			_, _ = io.Copy(f, io.LimitReader(tr, 16*1024*1024))
+			_ = f.Close()
+			_ = os.Chmod(target, os.FileMode(hdr.Mode)&0777)
+			restoredFiles++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "imported", "restoredFiles": restoredFiles})
+}
+
+func seedWorkspace() {
+	_ = os.MkdirAll(filepath.Join(workspaceRoot, "docs"), 0755)
+	_ = os.MkdirAll(filepath.Join(workspaceRoot, "scripts"), 0755)
+	_ = os.MkdirAll(filepath.Join(workspaceRoot, "samples"), 0755)
+
+	readme := filepath.Join(workspaceRoot, "README.txt")
+	if _, err := os.Stat(readme); os.IsNotExist(err) {
+		_ = os.WriteFile(readme, []byte("Merhaba! Bu dosya Docker Linux container icinde yasiyor.\nTarayicidaki Rust/Wasm motoru bu dosyanin SHA-256 ozetini, hex dokumunu ve istatistiklerini hesapliyor.\n"), 0644)
+	}
+	script := filepath.Join(workspaceRoot, "scripts", "hello.sh")
+	if _, err := os.Stat(script); os.IsNotExist(err) {
+		_ = os.WriteFile(script, []byte("#!/bin/sh\necho \"Hello from Alpine Linux Container!\"\nuname -a\n"), 0755)
+	}
+	binSample := filepath.Join(workspaceRoot, "samples", "magic.bin")
+	if _, err := os.Stat(binSample); os.IsNotExist(err) {
+		// Fake PNG header + binary bytes for testing Wasm Hex Dump & magic-byte detection
+		_ = os.WriteFile(binSample, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R', 0xDE, 0xAD, 0xBE, 0xEF, 'W', 'A', 'S', 'M'}, 0640)
+	}
+}
+
+func main() {
+	workspaceRoot = os.Getenv("WORKSPACE_DIR")
+	if workspaceRoot == "" {
+		workspaceRoot = "/workspace"
+	}
+	webRoot = os.Getenv("WEB_DIR")
+	if webRoot == "" {
+		webRoot = "/app/web"
+	}
+	if pf := os.Getenv("PROFILE_FILE"); pf != "" {
+		profileFilePath = pf
+	}
+	if err := os.MkdirAll(workspaceRoot, 0755); err != nil {
+		log.Fatalf("failed to create workspace: %v", err)
+	}
+	if workspaceRoot == "/workspace" || os.Getenv("SEED_WORKSPACE") == "1" {
+		seedWorkspace()
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/sysinfo", handleSysInfo)
+	mux.HandleFunc("/api/metrics", handleMetrics)
+	mux.HandleFunc("/api/diagnostics", handleDiagnostics)
+	mux.HandleFunc("/api/ports", handlePorts)
+	mux.HandleFunc("/api/demo-service", handleStartDemo)
+	mux.HandleFunc("/api/list", handleList)
+	mux.HandleFunc("/api/info", handleInfo)
+	mux.HandleFunc("/api/mkdir", handleMkdir)
+	mux.HandleFunc("/api/touch", handleTouch)
+	mux.HandleFunc("/api/upload", handleUpload)
+	mux.HandleFunc("/api/rename", handleRename)
+	mux.HandleFunc("/api/delete", handleDelete)
+	mux.HandleFunc("/api/chmod", handleChmod)
+	mux.HandleFunc("/api/file", handleFile)
+	mux.HandleFunc("/api/term/exec", handleTermExec)
+	mux.HandleFunc("/api/term/complete", handleTermComplete)
+	mux.HandleFunc("/api/profile/state", handleProfileState)
+	mux.HandleFunc("/api/bundle/export", handleBundleExport)
+	mux.HandleFunc("/api/bundle/import", handleBundleImport)
+	mux.HandleFunc("/proxy/", handleProxy)
+	mux.HandleFunc("/mcp", handleMCP)
+
+	// Serve static web files (including .wasm with proper MIME type)
+	fs := http.FileServer(http.Dir(webRoot))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".wasm") {
+			w.Header().Set("Content-Type", "application/wasm")
+		}
+		fs.ServeHTTP(w, r)
+	})
+
+	addr := os.Getenv("BIND_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	log.Printf("Wasm Linux Explorer listening on %s (workspace=%s, web=%s)", addr, workspaceRoot, webRoot)
+	log.Fatal(http.ListenAndServe(addr, mux))
+}
