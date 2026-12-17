@@ -1,6 +1,58 @@
 let wasm = null;
 let currentUser = "user";
 let currentHostname = "linux";
+
+// ============================================================
+// Multi-Account & PIN Store
+// ============================================================
+const ACCOUNTS_STORAGE_KEY = "wasmos_accounts_v1";
+const ACTIVE_ACCOUNT_KEY = "wasmos_active_account_v1";
+
+function loadAccounts() {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr) && arr.length > 0) return arr;
+    }
+  } catch {}
+  return [
+    {
+      id: "acc-local",
+      name: "Local",
+      type: "local",
+      endpoint: "",
+      pinHash: "",
+    },
+  ];
+}
+
+let accountsList = loadAccounts();
+let activeAccountId = localStorage.getItem(ACTIVE_ACCOUNT_KEY) || accountsList[0].id;
+
+function getActiveAccount() {
+  return accountsList.find((a) => a.id === activeAccountId) || accountsList[0];
+}
+
+function saveAccounts() {
+  localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accountsList));
+  localStorage.setItem(ACTIVE_ACCOUNT_KEY, activeAccountId);
+}
+
+function apiUrl(path) {
+  const acc = getActiveAccount();
+  const base = (acc?.endpoint || "").replace(/\/+$/, "");
+  return `${base}${path}`;
+}
+
+function hashPinWithWasm(pin) {
+  if (!pin || !wasm) return "";
+  const bytes = encoder.encode(`wasmos_pin:${pin}`);
+  return withWasmBytes(bytes, (ptr, len) => {
+    wasm.compute_sha256(ptr, len);
+    return readWasmOutput();
+  });
+}
 let currentFileBytes = null;
 let currentFilePath = null;
 let currentTab = "text";
@@ -132,6 +184,9 @@ const I18N = {
     sshAndSessions: "SSH Ayarları & Aktif Oturumlar",
     diskInodesTitle: "Disk & Inode Durumu (df -h / df -i)",
     filterPlaceholder: "Filtrele...",
+    replacePlaceholder: "Yeni metin...",
+    replaceAllBtn: "Tümünü Değiştir",
+    unsavedTag: "● Kaydedilmemiş",
     renameTitle: "Yeniden Adlandır",
     newNameLabel: "Yeni Ad",
     renameBtn: "Ad",
@@ -175,6 +230,24 @@ const I18N = {
     metaStats: "Boyut / Satır / Kelime",
     metaTime: "Wasm Süresi",
     searchPlaceholder: "Wasm belleğinde ara...",
+    openAccounts: "⚙ Hesaplar / Denetim Masası",
+    accountsHeader: "Hesaplar",
+    manageAccounts: "⚙ Hesapları Yönet...",
+    accountsWinTitle: "Denetim Masası — Hesaplar",
+    savedAccountsTitle: "Kayıtlı Hesaplar",
+    addAccountTitle: "+ Yeni Hesap Ekle",
+    accNameLabel: "Hesap Adı",
+    accTypeLabel: "Tür",
+    accHostLabel: "VPS IP / Host",
+    accSshUserLabel: "SSH Kullanıcı",
+    accTunnelPortLabel: "Tünel Portu",
+    accPinLabel: "PIN (4-6 hane, opsiyonel)",
+    addAccountBtn: "Hesap Ekle",
+    enterPinDesc: "Geçiş yapmak için PIN girin",
+    unlockBtn: "Giriş",
+    wrongPinErr: "Hatalı PIN!",
+    switchBtn: "Geç",
+    activeTag: "Aktif",
     benchTitle: "Wasm Hız Testi (1 MB SHA-256)",
     benchDesc: "Tarayıcıda 1 MB rastgele veriyi Wasm belleğine kopyalayıp SHA-256 hesaplar.",
     runBench: "Benchmark Çalıştır",
@@ -251,6 +324,9 @@ const I18N = {
     sshAndSessions: "SSH Config & Active Sessions",
     diskInodesTitle: "Disk & Inode Usage (df -h / df -i)",
     filterPlaceholder: "Filter...",
+    replacePlaceholder: "Replace with...",
+    replaceAllBtn: "Replace All",
+    unsavedTag: "● Unsaved",
     renameTitle: "Rename",
     newNameLabel: "New Name",
     renameBtn: "Rename",
@@ -294,6 +370,24 @@ const I18N = {
     metaStats: "Size / Lines / Words",
     metaTime: "Wasm Time",
     searchPlaceholder: "Search in Wasm memory...",
+    openAccounts: "⚙ Accounts / Control Panel",
+    accountsHeader: "Accounts",
+    manageAccounts: "⚙ Manage Accounts...",
+    accountsWinTitle: "Control Panel — Accounts",
+    savedAccountsTitle: "Saved Accounts",
+    addAccountTitle: "+ Add New Account",
+    accNameLabel: "Account Name",
+    accTypeLabel: "Type",
+    accHostLabel: "VPS IP / Host",
+    accSshUserLabel: "SSH User",
+    accTunnelPortLabel: "Tunnel Port",
+    accPinLabel: "PIN (4-6 digits, optional)",
+    addAccountBtn: "Add Account",
+    enterPinDesc: "Enter PIN to switch account",
+    unlockBtn: "Unlock",
+    wrongPinErr: "Incorrect PIN!",
+    switchBtn: "Switch",
+    activeTag: "Active",
     benchTitle: "Wasm Benchmark (1 MB SHA-256)",
     benchDesc: "Copies 1 MB of data into Wasm linear memory and computes SHA-256.",
     runBench: "Run Benchmark",
@@ -458,6 +552,10 @@ function bindWindowBehaviors(win) {
 
   const bar = win.querySelector(".win-titlebar");
   if (bar) {
+    bar.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".win-controls")) return;
+      toggleMaximize(win.id);
+    });
     bar.addEventListener("mousedown", (e) => {
       if (e.target.closest(".win-controls")) return;
       if (win.classList.contains("maximized")) return;
@@ -591,12 +689,13 @@ function createFileManagerWindow(initialPath = "/") {
 
   section.innerHTML = `
     <div class="win-titlebar">
-      <div class="win-title"><span>📁</span> <span class="fm-title-text">${t("filesTitle")} #${num}</span> — <code class="fm-path">${initialPath}</code></div>
       <div class="win-controls">
-        <button class="win-btn win-min" title="─">─</button>
-        <button class="win-btn win-max" title="□">□</button>
-        <button class="win-btn win-close" title="✕">✕</button>
+        <button class="win-btn win-close" title="Kapat"></button>
+        <button class="win-btn win-min" title="Küçült"></button>
+        <button class="win-btn win-max" title="Büyüt"></button>
       </div>
+      <div class="win-title"><span class="fm-title-text">${t("filesTitle")} #${num}</span> — <code class="fm-path">${initialPath}</code></div>
+      <div class="win-spacer"></div>
     </div>
     <div class="win-toolbar">
       <div class="toolbar-group">
@@ -734,7 +833,7 @@ function createFileManagerWindow(initialPath = "/") {
           fd.append("file", f, f.name);
         }
       }
-      const res = await fetch("/api/upload", { method: "POST", body: fd });
+      const res = await fetch(apiUrl("/api/upload"), { method: "POST", body: fd });
       if (res.ok) {
         const d = await res.json();
         section.querySelector(".fm-status-right").textContent = `✓ ${d.uploaded} ${t("uploadedMsg")}`;
@@ -753,7 +852,7 @@ function createFileManagerWindow(initialPath = "/") {
           const ok = await confirmOverwrite(item.name);
           if (!ok) return;
         }
-        const res = await fetch(`/api/file?path=${encodeURIComponent(item.path)}`);
+        const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(item.path)}`));
         if (!res.ok) return;
         const blob = await res.blob();
         const saveRes = await fetch(`http://127.0.0.1:9091/save?name=${encodeURIComponent(item.name)}`, {
@@ -767,7 +866,7 @@ function createFileManagerWindow(initialPath = "/") {
         }
       }
       const a = document.createElement("a");
-      a.href = `/api/file?path=${encodeURIComponent(item.path)}`;
+      a.href = apiUrl(`/api/file?path=${encodeURIComponent(item.path)}`);
       a.download = item.name;
       a.click();
       section.querySelector(".fm-status-right").textContent = `✓ 1 ${t("downloadedMsg")}`;
@@ -936,7 +1035,7 @@ function createFileManagerWindow(initialPath = "/") {
           const btnDl = document.createElement("a");
           btnDl.className = "btn btn-sm";
           btnDl.textContent = "⬇";
-          btnDl.href = `/api/file?path=${encodeURIComponent(item.path)}`;
+          btnDl.href = apiUrl(`/api/file?path=${encodeURIComponent(item.path)}`);
           btnDl.download = item.name;
           btnDl.onclick = (e) => e.stopPropagation();
           tdAct.appendChild(btnDl);
@@ -964,7 +1063,7 @@ function createFileManagerWindow(initialPath = "/") {
       const tbody = section.querySelector(".fm-tbody");
       tbody.innerHTML = `<tr><td colspan="5" class="empty">${t("loading")}</td></tr>`;
 
-      const res = await fetch(`/api/list?path=${encodeURIComponent(state.path)}`);
+      const res = await fetch(apiUrl(`/api/list?path=${encodeURIComponent(state.path)}`));
       const data = await res.json();
       if (!res.ok) {
         tbody.innerHTML = `<tr><td colspan="4" class="empty">${data.error}</td></tr>`;
@@ -1189,12 +1288,13 @@ async function loadSysInfo() {
   const pill = document.getElementById("sysinfo-pill");
   const mon = document.getElementById("mon-linux-details");
   try {
-    const res = await fetch("/api/sysinfo");
+    const res = await fetch(apiUrl("/api/sysinfo"));
     const info = await res.json();
     currentUser = info.user || "user";
     currentHostname = info.hostname || "linux";
+    const acc = getActiveAccount();
     pill.textContent = `${info.distro} (${info.arch}) • ${currentUser}@${currentHostname}`;
-    document.getElementById("topbar-user").textContent = `${currentUser}@${currentHostname}`;
+    document.getElementById("topbar-user").textContent = `${acc.name} (${currentUser})`;
     document.getElementById("hud-os").textContent = `${info.distro} (${info.arch})`;
     document.getElementById("hud-host").textContent = `${currentUser}@${currentHostname}`;
     mon.innerHTML =
@@ -1208,7 +1308,7 @@ async function loadSysInfo() {
 
 async function loadLiveMetrics() {
   try {
-    const res = await fetch("/api/metrics");
+    const res = await fetch(apiUrl("/api/metrics"));
     if (!res.ok) return;
     const m = await res.json();
 
@@ -1238,7 +1338,7 @@ async function loadLiveMetrics() {
 
 async function loadDiagnostics() {
   try {
-    const res = await fetch("/api/diagnostics");
+    const res = await fetch(apiUrl("/api/diagnostics"));
     if (!res.ok) return;
     const d = await res.json();
 
@@ -1286,11 +1386,15 @@ function formatBytes(bytes) {
 // ============================================================
 async function inspectFile(path) {
   if (!wasm) return;
-  const res = await fetch(`/api/file?path=${encodeURIComponent(path)}`);
+  const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(path)}`));
   if (!res.ok) return;
   const buf = await res.arrayBuffer();
   currentFileBytes = new Uint8Array(buf);
   currentFilePath = path;
+  const ext = (path.split(".").pop() || "TXT").toUpperCase();
+  document.getElementById("editor-lang-badge").textContent = ext;
+  document.getElementById("editor-dirty-state").textContent = "";
+  document.getElementById("file-editor").dataset.loadedFor = "";
 
   openWindow("win-inspector");
   document.getElementById("inspector-empty").style.display = "none";
@@ -1326,24 +1430,97 @@ function setTab(tab) {
   renderFileView();
 }
 
+function updateEditorGutterAndCursor() {
+  const editor = document.getElementById("file-editor");
+  const gutter = document.getElementById("editor-gutter");
+  const val = editor.value;
+  const lineCount = val.split("\n").length;
+  let nums = "";
+  for (let i = 1; i <= lineCount; i++) nums += `${i}\n`;
+  gutter.textContent = nums;
+  gutter.scrollTop = editor.scrollTop;
+
+  const before = val.slice(0, editor.selectionStart || 0);
+  const lines = before.split("\n");
+  document.getElementById("editor-cursor").textContent = `Ln ${lines.length}, Col ${lines[lines.length - 1].length + 1}`;
+
+  const orig = decoder.decode(currentFileBytes || new Uint8Array());
+  const dirty = val !== orig;
+  document.getElementById("editor-dirty-state").textContent = dirty ? t("unsavedTag") : "";
+  document.getElementById("editor-dirty-state").style.color = dirty ? "#d29922" : "#3fb950";
+}
+
+function renderDiffView() {
+  const diffEl = document.getElementById("diff-viewer");
+  const origBytes = currentFileBytes || new Uint8Array();
+  const curBytes = encoder.encode(document.getElementById("file-editor").value);
+
+  const p1 = wasm.alloc(origBytes.length || 1);
+  const p2 = wasm.alloc(curBytes.length || 1);
+  if (origBytes.length) new Uint8Array(wasm.memory.buffer, p1, origBytes.length).set(origBytes);
+  if (curBytes.length) new Uint8Array(wasm.memory.buffer, p2, curBytes.length).set(curBytes);
+
+  const t0 = performance.now();
+  wasm.compute_diff(p1, origBytes.length, p2, curBytes.length);
+  const diffText = readWasmOutput();
+  const elapsed = (performance.now() - t0).toFixed(2);
+  wasm.dealloc(p1, origBytes.length || 1);
+  wasm.dealloc(p2, curBytes.length || 1);
+
+  document.getElementById("meta-time").textContent = `${elapsed} ms (Diff)`;
+  diffEl.innerHTML = "";
+  for (const line of diffText.split("\n")) {
+    if (!line) continue;
+    const div = document.createElement("div");
+    div.className = `diff-line ${line.startsWith("+ ") ? "diff-add" : line.startsWith("- ") ? "diff-del" : "diff-ctx"}`;
+    div.textContent = line;
+    diffEl.appendChild(div);
+  }
+}
+
 function renderFileView() {
   if (!currentFileBytes || !wasm) return;
   const viewer = document.getElementById("file-viewer");
+  const editorWrap = document.getElementById("editor-wrap");
   const editor = document.getElementById("file-editor");
+  const diffEl = document.getElementById("diff-viewer");
   const saveBtn = document.getElementById("btn-save-file");
+  const fmtBtn = document.getElementById("btn-format-json");
+  const replaceInput = document.getElementById("wasm-replace-input");
+  const replaceBtn = document.getElementById("btn-replace-all");
+
+  viewer.style.display = "none";
+  editorWrap.style.display = "none";
+  diffEl.style.display = "none";
+  saveBtn.style.display = "none";
+  fmtBtn.style.display = "none";
+  replaceInput.style.display = "none";
+  replaceBtn.style.display = "none";
 
   if (currentTab === "edit") {
-    viewer.style.display = "none";
-    editor.style.display = "block";
+    editorWrap.style.display = "flex";
     saveBtn.style.display = "inline-block";
-    editor.value = decoder.decode(currentFileBytes);
+    replaceInput.style.display = "inline-block";
+    replaceBtn.style.display = "inline-block";
+    if ((currentFilePath || "").toLowerCase().endsWith(".json")) {
+      fmtBtn.style.display = "inline-block";
+    }
+    if (!editor.dataset.loadedFor || editor.dataset.loadedFor !== currentFilePath) {
+      editor.value = decoder.decode(currentFileBytes);
+      editor.dataset.loadedFor = currentFilePath;
+    }
+    updateEditorGutterAndCursor();
     return;
   }
 
-  editor.style.display = "none";
-  saveBtn.style.display = "none";
-  viewer.style.display = "block";
+  if (currentTab === "diff") {
+    diffEl.style.display = "block";
+    saveBtn.style.display = "inline-block";
+    renderDiffView();
+    return;
+  }
 
+  viewer.style.display = "block";
   if (currentTab === "text") {
     viewer.textContent = decoder.decode(currentFileBytes);
   } else {
@@ -1361,7 +1538,7 @@ function renderFileView() {
 async function saveCurrentFile() {
   if (!currentFilePath) return;
   const content = document.getElementById("file-editor").value;
-  const res = await fetch("/api/touch", {
+  const res = await fetch(apiUrl("/api/touch"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: currentFilePath, content }),
@@ -1379,6 +1556,8 @@ async function saveCurrentFile() {
   document.getElementById("meta-stats").textContent = `${meta.size} B • ${meta.lines} L • ${meta.words} W`;
   document.getElementById("meta-time").textContent = `${elapsed} ms (${t("savedTag")})`;
   document.getElementById("meta-sha").textContent = meta.sha256;
+  document.getElementById("editor-dirty-state").textContent = `✓ ${t("savedTag")}`;
+  document.getElementById("editor-dirty-state").style.color = "#3fb950";
   refreshAllFileManagers();
 }
 
@@ -1451,7 +1630,7 @@ async function submitRenameModal() {
   }
   const parent = pendingRenamePath.substring(0, pendingRenamePath.lastIndexOf("/")) || "";
   const newPath = `${parent}/${newName}`;
-  const res = await fetch("/api/rename", {
+  const res = await fetch(apiUrl("/api/rename"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ oldPath: pendingRenamePath, newPath }),
@@ -1499,7 +1678,7 @@ async function submitCreateModal() {
       ? { path: fullPath }
       : { path: fullPath, content: document.getElementById("create-content-input").value };
 
-  const res = await fetch(endpoint, {
+  const res = await fetch(apiUrl(endpoint), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -1521,7 +1700,7 @@ function deleteEntry(path, name) {
 
 async function confirmDelete() {
   if (!pendingDeletePath) return;
-  await fetch("/api/delete", {
+  await fetch(apiUrl("/api/delete"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: pendingDeletePath }),
@@ -1558,7 +1737,7 @@ function updateChmodPreview() {
 
 async function applyChmod() {
   const mode = document.getElementById("chmod-octal").textContent;
-  await fetch("/api/chmod", {
+  await fetch(apiUrl("/api/chmod"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: chmodTargetPath, mode }),
@@ -1591,13 +1770,13 @@ function navigateInternalBrowser(rawInput) {
   }
   const subPath = match[2] || "/";
   document.getElementById("br-url").value = `localhost:${port}${subPath}`;
-  document.getElementById("br-frame").src = `/proxy/${port}${subPath}`;
+  document.getElementById("br-frame").src = apiUrl(`/proxy/${port}${subPath}`);
 }
 
 async function loadListeningPorts() {
   const list = document.getElementById("br-ports-list");
   try {
-    const res = await fetch("/api/ports");
+    const res = await fetch(apiUrl("/api/ports"));
     const data = await res.json();
     list.innerHTML = "";
     const portNums = [];
@@ -1620,7 +1799,7 @@ async function loadListeningPorts() {
 }
 
 async function startDemo8000() {
-  await fetch("/api/demo-service", { method: "POST" });
+  await fetch(apiUrl("/api/demo-service"), { method: "POST" });
   await loadListeningPorts();
   navigateInternalBrowser("localhost:8000/");
 }
@@ -1666,7 +1845,7 @@ async function runTermCommand(rawCmd) {
   const promptSnap = document.getElementById("term-prompt").innerHTML;
   appendTermEntry(`${promptSnap} ${escapeHtml(cmd)}`);
 
-  const res = await fetch("/api/term/exec", {
+  const res = await fetch(apiUrl("/api/term/exec"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ cwd: termCwd, command: cmd }),
@@ -1687,7 +1866,7 @@ async function autocompleteTerm() {
   const val = input.value;
   const parts = val.split(/\s+/);
   const last = parts[parts.length - 1] || "";
-  const res = await fetch("/api/term/complete", {
+  const res = await fetch(apiUrl("/api/term/complete"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ cwd: termCwd, prefix: last }),
@@ -1789,7 +1968,7 @@ function confirmOverwrite(filename) {
 }
 
 async function openInfoModal(path) {
-  const res = await fetch(`/api/info?path=${encodeURIComponent(path)}`);
+  const res = await fetch(apiUrl(`/api/info?path=${encodeURIComponent(path)}`));
   if (!res.ok) return;
   const info = await res.json();
   document.getElementById("info-modal-title").textContent = `${info.name || "/"} — ${t("infoBtn")}`;
@@ -1922,10 +2101,44 @@ document.getElementById("btn-mon-refresh").onclick = () => {
   loadDiagnostics();
 };
 document.getElementById("btn-save-file").onclick = saveCurrentFile;
-document.getElementById("file-editor").addEventListener("keydown", (e) => {
+document.getElementById("btn-format-json").onclick = () => {
+  const editor = document.getElementById("file-editor");
+  try {
+    editor.value = JSON.stringify(JSON.parse(editor.value), null, 2);
+    updateEditorGutterAndCursor();
+  } catch (err) {
+    document.getElementById("editor-dirty-state").textContent = `JSON Error: ${err.message}`;
+    document.getElementById("editor-dirty-state").style.color = "#f85149";
+  }
+};
+document.getElementById("btn-replace-all").onclick = () => {
+  const find = document.getElementById("wasm-search-input").value;
+  const rep = document.getElementById("wasm-replace-input").value;
+  if (!find) return;
+  const editor = document.getElementById("file-editor");
+  editor.value = editor.value.split(find).join(rep);
+  updateEditorGutterAndCursor();
+  runWasmSearch(find);
+};
+
+const fileEditorEl = document.getElementById("file-editor");
+fileEditorEl.addEventListener("input", updateEditorGutterAndCursor);
+fileEditorEl.addEventListener("click", updateEditorGutterAndCursor);
+fileEditorEl.addEventListener("keyup", updateEditorGutterAndCursor);
+fileEditorEl.addEventListener("scroll", () => {
+  document.getElementById("editor-gutter").scrollTop = fileEditorEl.scrollTop;
+});
+fileEditorEl.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
     saveCurrentFile();
+  } else if (e.key === "Tab") {
+    e.preventDefault();
+    const start = fileEditorEl.selectionStart;
+    const end = fileEditorEl.selectionEnd;
+    fileEditorEl.value = fileEditorEl.value.slice(0, start) + "  " + fileEditorEl.value.slice(end);
+    fileEditorEl.selectionStart = fileEditorEl.selectionEnd = start + 2;
+    updateEditorGutterAndCursor();
   }
 });
 
@@ -2031,11 +2244,181 @@ document.getElementById("term-input").addEventListener("keydown", (e) => {
   }
 });
 
+// ============================================================
+// Account Switcher, PIN Verification & Control Panel
+// ============================================================
+let pendingSwitchAccount = null;
+
+function renderAccountUI() {
+  const active = getActiveAccount();
+  const switcher = document.getElementById("account-switcher-list");
+  const list = document.getElementById("accounts-list");
+
+  switcher.innerHTML = "";
+  list.innerHTML = "";
+
+  for (const acc of accountsList) {
+    const isCur = acc.id === active.id;
+    const swBtn = document.createElement("button");
+    swBtn.className = `acc-switch-item ${isCur ? "current" : ""}`;
+    swBtn.innerHTML = `<span>${isCur ? "●" : "○"} ${escapeHtml(acc.name)}</span><span>${acc.pinHash ? "🔒 " : ""}${acc.type}</span>`;
+    swBtn.onclick = () => {
+      document.getElementById("account-popover").style.display = "none";
+      if (!isCur) requestSwitchAccount(acc);
+    };
+    switcher.appendChild(swBtn);
+
+    const row = document.createElement("div");
+    row.className = "acc-row";
+    const metaText = acc.type === "remote" && acc.vpsHost
+      ? `${escapeHtml(acc.sshUser || "ubuntu")}@${escapeHtml(acc.vpsHost)} • :${acc.tunnelPort || 9090}`
+      : `${acc.type} • ${escapeHtml(acc.endpoint || window.location.origin)}`;
+    const sshCmd = acc.type === "remote" && acc.vpsHost
+      ? `ssh -N -L ${acc.tunnelPort || 9090}:127.0.0.1:18080 ${acc.sshUser || "ubuntu"}@${acc.vpsHost}`
+      : "";
+    row.innerHTML = `
+      <div>
+        <div><strong>${escapeHtml(acc.name)}</strong> ${acc.pinHash ? "🔒" : ""}</div>
+        <div class="acc-row-meta">${metaText}</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        ${sshCmd ? `<button class="btn btn-sm acc-ssh-copy" title="${escapeHtml(sshCmd)}">SSH</button>` : ""}
+        ${isCur ? `<span class="perm-badge" style="color:#3fb950;">${t("activeTag")}</span>` : `<button class="btn btn-sm acc-sw-btn">${t("switchBtn")}</button>`}
+        ${accountsList.length > 1 ? `<button class="btn btn-sm btn-danger acc-del-btn">${t("deleteBtn")}</button>` : ""}
+      </div>
+    `;
+    row.querySelector(".acc-ssh-copy")?.addEventListener("click", async (e) => {
+      try { await navigator.clipboard.writeText(sshCmd); } catch {}
+      e.target.textContent = "✓";
+      setTimeout(() => { e.target.textContent = "SSH"; }, 1400);
+    });
+    row.querySelector(".acc-sw-btn")?.addEventListener("click", () => requestSwitchAccount(acc));
+    row.querySelector(".acc-del-btn")?.addEventListener("click", () => {
+      accountsList = accountsList.filter((a) => a.id !== acc.id);
+      if (activeAccountId === acc.id) activeAccountId = accountsList[0].id;
+      saveAccounts();
+      renderAccountUI();
+    });
+    list.appendChild(row);
+  }
+}
+
+function requestSwitchAccount(acc) {
+  if (acc.pinHash) {
+    pendingSwitchAccount = acc;
+    document.getElementById("pin-account-name").textContent = acc.name;
+    const pinInput = document.getElementById("pin-verify-input");
+    pinInput.value = "";
+    document.getElementById("pin-error").textContent = "";
+    document.getElementById("pin-modal").style.display = "flex";
+    setTimeout(() => pinInput.focus(), 20);
+    return;
+  }
+  applyAccountSwitch(acc);
+}
+
+async function applyAccountSwitch(acc) {
+  activeAccountId = acc.id;
+  saveAccounts();
+  renderAccountUI();
+  await loadSysInfo();
+  await loadLiveMetrics();
+  await loadListeningPorts();
+  refreshAllFileManagers();
+  if (document.getElementById("win-monitor").style.display !== "none") {
+    loadDiagnostics();
+  }
+}
+
+document.getElementById("btn-account").onclick = (e) => {
+  e.stopPropagation();
+  const pop = document.getElementById("account-popover");
+  const show = pop.style.display === "none";
+  document.getElementById("control-center").style.display = "none";
+  renderAccountUI();
+  pop.style.display = show ? "flex" : "none";
+};
+document.addEventListener("click", (e) => {
+  const pop = document.getElementById("account-popover");
+  if (pop.style.display !== "none" && !e.target.closest("#account-popover") && !e.target.closest("#btn-account")) {
+    pop.style.display = "none";
+  }
+});
+
+document.getElementById("cc-open-accounts").onclick = () => {
+  toggleControlCenter(false);
+  renderAccountUI();
+  openWindow("win-accounts");
+};
+document.getElementById("pop-manage-accounts").onclick = () => {
+  document.getElementById("account-popover").style.display = "none";
+  renderAccountUI();
+  openWindow("win-accounts");
+};
+
+document.getElementById("acc-type").onchange = (e) => {
+  document.getElementById("acc-vps-fields").style.display = e.target.value === "remote" ? "grid" : "none";
+};
+
+document.getElementById("btn-add-account").onclick = () => {
+  const name = document.getElementById("acc-name").value.trim();
+  const type = document.getElementById("acc-type").value;
+  const pin = document.getElementById("acc-pin").value.trim();
+  const vpsHost = document.getElementById("acc-host").value.trim();
+  const sshUser = document.getElementById("acc-ssh-user").value.trim() || "ubuntu";
+  const tunnelPort = Number(document.getElementById("acc-tunnel-port").value) || 9090;
+  const errEl = document.getElementById("acc-form-error");
+  if (!name || (type === "remote" && !vpsHost)) {
+    errEl.textContent = t("enterNameErr");
+    return;
+  }
+  errEl.textContent = "";
+  const newAcc = {
+    id: `acc-${Date.now()}`,
+    name,
+    type,
+    vpsHost: type === "remote" ? vpsHost : "",
+    sshUser: type === "remote" ? sshUser : "",
+    tunnelPort: type === "remote" ? tunnelPort : 8080,
+    endpoint: type === "remote" ? `http://localhost:${tunnelPort}` : "",
+    pinHash: pin ? hashPinWithWasm(pin) : "",
+  };
+  accountsList.push(newAcc);
+  saveAccounts();
+  document.getElementById("acc-name").value = "";
+  document.getElementById("acc-host").value = "";
+  document.getElementById("acc-pin").value = "";
+  renderAccountUI();
+};
+
+document.getElementById("pin-cancel").onclick = () => {
+  pendingSwitchAccount = null;
+  document.getElementById("pin-modal").style.display = "none";
+};
+function submitPinVerify() {
+  if (!pendingSwitchAccount) return;
+  const pin = document.getElementById("pin-verify-input").value.trim();
+  if (hashPinWithWasm(pin) !== pendingSwitchAccount.pinHash) {
+    document.getElementById("pin-error").textContent = t("wrongPinErr");
+    return;
+  }
+  const target = pendingSwitchAccount;
+  pendingSwitchAccount = null;
+  document.getElementById("pin-modal").style.display = "none";
+  applyAccountSwitch(target);
+}
+document.getElementById("pin-submit").onclick = submitPinVerify;
+document.getElementById("pin-verify-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") submitPinVerify();
+});
+
 window.addEventListener("DOMContentLoaded", async () => {
   bindWindowBehaviors(document.getElementById("win-inspector"));
   bindWindowBehaviors(document.getElementById("win-monitor"));
   bindWindowBehaviors(document.getElementById("win-browser"));
   bindWindowBehaviors(document.getElementById("win-terminal"));
+  bindWindowBehaviors(document.getElementById("win-accounts"));
+  renderAccountUI();
   appendTermEntry(`<span style="color:#9ece6a">Terminal</span> • <span style="color:#7dcfff">/workspace</span>`);
   setInterval(updateClock, 15000);
   await initWasm();

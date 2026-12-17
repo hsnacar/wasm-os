@@ -24,7 +24,11 @@
     </div>
 
     <div class="topbar-right">
-      <span id="topbar-user" class="active-app" style="font-size:11px;"></span>
+      <button id="btn-account" class="topbar-btn account-pill" title="Hesap Değiştir">
+        <span class="acc-dot"></span>
+        <span id="topbar-user">Local</span>
+        <span>▾</span>
+      </button>
       <button id="btn-lang" class="topbar-btn" title="Dil / Language">TR</button>
       <button id="btn-control-center" class="topbar-btn icon-only" data-i18n-title="controlCenter" title="Kontrol Merkezi">
         <svg class="svg-icon svg-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2" fill="currentColor"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2" fill="currentColor"/></svg>
@@ -46,7 +50,17 @@
     <div class="cc-actions">
       <button id="cc-new-files" class="btn btn-sm" data-i18n="newFileWindow">+ Yeni Dosya Yöneticisi</button>
       <button id="cc-open-monitor" class="btn btn-sm" data-i18n="openMonitor">📊 Sistem Monitörü</button>
+      <button id="cc-open-accounts" class="btn btn-sm" data-i18n="openAccounts">⚙ Hesaplar / Denetim Masası</button>
       <button id="cc-copy-mcp" class="btn btn-sm" data-i18n="copyMcpBtn">🤖 MCP Config Kopyala (/mcp)</button>
+    </div>
+  </div>
+
+  <!-- Topbar Account Switcher Popover -->
+  <div id="account-popover" class="control-center" style="display:none; right: 56px; width: 250px;">
+    <div class="cc-header" data-i18n="accountsHeader">Hesaplar</div>
+    <div id="account-switcher-list" class="acc-switch-list"></div>
+    <div class="cc-actions">
+      <button id="pop-manage-accounts" class="btn btn-sm" data-i18n="manageAccounts">⚙ Hesapları Yönet...</button>
     </div>
   </div>
 
@@ -105,12 +119,13 @@
     <!-- Window: Wasm Inspector -->
     <section id="win-inspector" class="os-window" style="top: 64px; left: 460px; width: 620px; height: 500px; display: none;">
       <div class="win-titlebar" data-drag="win-inspector">
-        <div class="win-title"><span id="inspector-title" data-i18n="inspectorTitle">İnceleyici</span></div>
         <div class="win-controls">
-          <button class="win-btn win-min" data-min="win-inspector" title="Küçült">─</button>
-          <button class="win-btn win-max" data-max="win-inspector" title="Büyüt">□</button>
-          <button class="win-btn win-close" data-close="win-inspector" title="Kapat">✕</button>
+          <button class="win-btn win-close" data-close="win-inspector" title="Kapat"></button>
+          <button class="win-btn win-min" data-min="win-inspector" title="Küçült"></button>
+          <button class="win-btn win-max" data-max="win-inspector" title="Büyüt"></button>
         </div>
+        <div class="win-title"><span id="inspector-title" data-i18n="inspectorTitle">İnceleyici</span></div>
+        <div class="win-spacer"></div>
       </div>
 
       <div class="win-toolbar" id="inspector-toolbar" style="display:none;">
@@ -118,7 +133,9 @@
         <div class="view-tabs" id="view-tabs">
           <button class="tab active" data-tab="text" data-i18n="tabText">Metin</button>
           <button class="tab" data-tab="edit" data-i18n="tabEdit">Düzenle</button>
+          <button class="tab" data-tab="diff">Diff</button>
           <button class="tab" data-tab="hex" data-i18n="tabHex">Wasm Hex Dump</button>
+          <button id="btn-format-json" class="btn btn-sm" style="display:none;">{ } Format</button>
           <button id="btn-save-file" class="btn btn-primary btn-sm" style="display:none;" data-i18n="saveBtn">💾 Kaydet</button>
         </div>
       </div>
@@ -150,11 +167,22 @@
 
         <div class="search-bar">
           <input id="wasm-search-input" type="text" data-i18n-placeholder="searchPlaceholder" placeholder="Wasm belleğinde ara..." />
+          <input id="wasm-replace-input" type="text" data-i18n-placeholder="replacePlaceholder" placeholder="Değiştir..." style="display:none;max-width:160px;" />
+          <button id="btn-replace-all" class="btn btn-sm" style="display:none;" data-i18n="replaceAllBtn">Tümünü Değiştir</button>
           <span id="wasm-search-result" class="search-meta"></span>
         </div>
 
         <pre id="file-viewer" class="code-viewer"></pre>
-        <textarea id="file-editor" class="code-editor" style="display:none;"></textarea>
+        <div id="editor-wrap" class="editor-wrap" style="display:none;">
+          <pre id="editor-gutter" class="editor-gutter">1</pre>
+          <textarea id="file-editor" class="code-editor" spellcheck="false"></textarea>
+        </div>
+        <div id="diff-viewer" class="code-viewer diff-viewer" style="display:none;"></div>
+        <div id="editor-statusbar" class="editor-statusbar">
+          <span id="editor-cursor">Ln 1, Col 1</span>
+          <span id="editor-lang-badge">TEXT</span>
+          <span id="editor-dirty-state"></span>
+        </div>
       </div>
       <div class="win-resize" data-resize="win-inspector"></div>
     </section>
@@ -162,12 +190,13 @@
     <!-- Window: System & Wasm Monitor -->
     <section id="win-monitor" class="os-window" style="top: 76px; left: 210px; width: 620px; height: 470px; display: none;">
       <div class="win-titlebar" data-drag="win-monitor">
-        <div class="win-title"><span data-i18n="monitorTitle">Sistem Monitörü</span></div>
         <div class="win-controls">
-          <button class="win-btn win-min" data-min="win-monitor" title="Küçült">─</button>
-          <button class="win-btn win-max" data-max="win-monitor" title="Büyüt">□</button>
-          <button class="win-btn win-close" data-close="win-monitor" title="Kapat">✕</button>
+          <button class="win-btn win-close" data-close="win-monitor" title="Kapat"></button>
+          <button class="win-btn win-min" data-min="win-monitor" title="Küçült"></button>
+          <button class="win-btn win-max" data-max="win-monitor" title="Büyüt"></button>
         </div>
+        <div class="win-title"><span data-i18n="monitorTitle">Sistem Monitörü</span></div>
+        <div class="win-spacer"></div>
       </div>
       <div class="win-toolbar">
         <div class="view-tabs" id="mon-tabs">
@@ -254,12 +283,13 @@
     <!-- Window: Internal Web Browser (Localhost Proxy) -->
     <section id="win-browser" class="os-window" style="top: 56px; left: 200px; width: 700px; height: 500px; display: none;">
       <div class="win-titlebar" data-drag="win-browser">
-        <div class="win-title"><span data-i18n="browserTitle">Tarayıcı</span></div>
         <div class="win-controls">
-          <button class="win-btn win-min" title="─">─</button>
-          <button class="win-btn win-max" title="□">□</button>
-          <button class="win-btn win-close" title="✕">✕</button>
+          <button class="win-btn win-close" title="Kapat"></button>
+          <button class="win-btn win-min" title="Küçült"></button>
+          <button class="win-btn win-max" title="Büyüt"></button>
         </div>
+        <div class="win-title"><span data-i18n="browserTitle">Tarayıcı</span></div>
+        <div class="win-spacer"></div>
       </div>
       <div class="browser-nav">
         <button id="br-back" class="btn btn-sm" title="Geri">◀</button>
@@ -282,12 +312,13 @@
     <!-- Window: iTerm / Oh My Zsh Terminal -->
     <section id="win-terminal" class="os-window" style="top: 84px; left: 160px; width: 680px; height: 460px; display: none;">
       <div class="win-titlebar" data-drag="win-terminal">
-        <div class="win-title"><span data-i18n="terminalTitle">Terminal</span></div>
         <div class="win-controls">
-          <button class="win-btn win-min" title="─">─</button>
-          <button class="win-btn win-max" title="□">□</button>
-          <button class="win-btn win-close" title="✕">✕</button>
+          <button class="win-btn win-close" title="Kapat"></button>
+          <button class="win-btn win-min" title="Küçült"></button>
+          <button class="win-btn win-max" title="Büyüt"></button>
         </div>
+        <div class="win-title"><span data-i18n="terminalTitle">Terminal</span></div>
+        <div class="win-spacer"></div>
       </div>
       <div class="term-quickbar">
         <button class="term-chip" data-cmd="ls -la">ls -la</button>
@@ -302,6 +333,62 @@
         <input id="term-input" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="komut yazın (Tab: tamamla, ↑↓: geçmiş)..." />
       </div>
       <div class="win-resize" data-resize="win-terminal"></div>
+    </section>
+
+    <!-- Window: Accounts / Control Panel -->
+    <section id="win-accounts" class="os-window" style="top: 86px; left: 240px; width: 540px; height: 460px; display: none;">
+      <div class="win-titlebar" data-drag="win-accounts">
+        <div class="win-controls">
+          <button class="win-btn win-close" title="Kapat"></button>
+          <button class="win-btn win-min" title="Küçült"></button>
+          <button class="win-btn win-max" title="Büyüt"></button>
+        </div>
+        <div class="win-title"><span data-i18n="accountsWinTitle">Denetim Masası — Hesaplar</span></div>
+        <div class="win-spacer"></div>
+      </div>
+      <div class="monitor-body">
+        <div class="monitor-card">
+          <h4 data-i18n="savedAccountsTitle">Kayıtlı Hesaplar</h4>
+          <div id="accounts-list" class="acc-list"></div>
+        </div>
+        <div class="monitor-card">
+          <h4 data-i18n="addAccountTitle">+ Yeni Hesap Ekle</h4>
+          <div class="acc-form-grid">
+            <div>
+              <label class="field-label" data-i18n="accNameLabel">Hesap Adı</label>
+              <input id="acc-name" class="modal-input" type="text" placeholder="VPS Prod" />
+            </div>
+            <div>
+              <label class="field-label" data-i18n="accTypeLabel">Tür</label>
+              <select id="acc-type" class="modal-input">
+                <option value="local">Local</option>
+                <option value="remote">Remote VPS</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" data-i18n="accPinLabel">PIN (4-6 hane, opsiyonel)</label>
+              <input id="acc-pin" class="modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="••••" />
+            </div>
+            <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.4fr 1fr 0.8fr; gap: 8px;">
+              <div>
+                <label class="field-label" data-i18n="accHostLabel">VPS IP / Host</label>
+                <input id="acc-host" class="modal-input" type="text" placeholder="89.163.213.110" />
+              </div>
+              <div>
+                <label class="field-label" data-i18n="accSshUserLabel">SSH Kullanıcı</label>
+                <input id="acc-ssh-user" class="modal-input" type="text" placeholder="ubuntu" value="ubuntu" />
+              </div>
+              <div>
+                <label class="field-label" data-i18n="accTunnelPortLabel">Tünel Portu</label>
+                <input id="acc-tunnel-port" class="modal-input" type="number" value="9090" placeholder="9090" />
+              </div>
+            </div>
+          </div>
+          <p id="acc-form-error" class="warning"></p>
+          <button id="btn-add-account" class="btn btn-primary btn-sm" style="margin-top:4px;" data-i18n="addAccountBtn">Hesap Ekle</button>
+        </div>
+      </div>
+      <div class="win-resize" data-resize="win-accounts"></div>
     </section>
   </main>
 
@@ -448,6 +535,20 @@
       <div class="modal-actions">
         <button id="overwrite-cancel" class="btn btn-sm" data-i18n="cancel">İptal</button>
         <button id="overwrite-confirm" class="btn btn-primary btn-sm" data-i18n="overwriteBtn">Üzerine Yaz</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN Lock Modal -->
+  <div id="pin-modal" class="modal" style="display:none;">
+    <div class="modal-card" style="width: 300px; text-align: center;">
+      <h3>🔒 <span id="pin-account-name">Hesap</span></h3>
+      <p class="subtitle" data-i18n="enterPinDesc">Geçiş yapmak için PIN girin</p>
+      <input id="pin-verify-input" class="modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="••••" style="text-align:center; font-size:16px; letter-spacing:4px; margin-top:8px;" />
+      <p id="pin-error" class="warning"></p>
+      <div class="modal-actions" style="justify-content:center;">
+        <button id="pin-cancel" class="btn btn-sm" data-i18n="cancel">İptal</button>
+        <button id="pin-submit" class="btn btn-primary btn-sm" data-i18n="unlockBtn">Giriş</button>
       </div>
     </div>
   </div>

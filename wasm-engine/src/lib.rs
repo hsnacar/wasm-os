@@ -327,3 +327,82 @@ pub extern "C" fn describe_mode(mode: u32) -> usize {
     );
     set_output(json.as_bytes())
 }
+
+// ============================================================
+// 6. Line-by-Line LCS Diff in Wasm Linear Memory
+// ============================================================
+#[no_mangle]
+pub extern "C" fn compute_diff(
+    orig_ptr: *const u8,
+    orig_len: usize,
+    cur_ptr: *const u8,
+    cur_len: usize,
+) -> usize {
+    let orig_bytes = if orig_ptr.is_null() || orig_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(orig_ptr, orig_len) }
+    };
+    let cur_bytes = if cur_ptr.is_null() || cur_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(cur_ptr, cur_len) }
+    };
+
+    let orig_str = String::from_utf8_lossy(orig_bytes);
+    let cur_str = String::from_utf8_lossy(cur_bytes);
+    let a: Vec<&str> = orig_str.lines().collect();
+    let b: Vec<&str> = cur_str.lines().collect();
+
+    // Cap DP table for huge files to keep memory bounded
+    let n = a.len().min(600);
+    let m = b.len().min(600);
+    let cols = m + 1;
+    let mut dp = vec![0u32; (n + 1) * cols];
+
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * cols + j] = if a[i] == b[j] {
+                dp[(i + 1) * cols + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
+        }
+    }
+
+    let mut out = String::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push_str("  ");
+            out.push_str(a[i]);
+            out.push('\n');
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            out.push_str("- ");
+            out.push_str(a[i]);
+            out.push('\n');
+            i += 1;
+        } else {
+            out.push_str("+ ");
+            out.push_str(b[j]);
+            out.push('\n');
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push_str("- ");
+        out.push_str(a[i]);
+        out.push('\n');
+        i += 1;
+    }
+    while j < m {
+        out.push_str("+ ");
+        out.push_str(b[j]);
+        out.push('\n');
+        j += 1;
+    }
+
+    set_output(out.as_bytes())
+}
