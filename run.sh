@@ -6,7 +6,7 @@ BRIDGE_PID_FILE="/tmp/wasmos-bridge.pid"
 BRIDGE_LOG="/tmp/wasmos-bridge.log"
 NATIVE_PID_FILE="/tmp/wasmos-native.pid"
 NATIVE_LOG="/tmp/wasmos-native.log"
-VPS_HOST="${VPS_HOST:-ubuntu@89.163.213.110}"
+VPS_HOST="${VPS_HOST:-ubuntu@your-vps-ip}"
 VPS_TUNNEL_PORT="${VPS_TUNNEL_PORT:-9090}"
 
 stop_all() {
