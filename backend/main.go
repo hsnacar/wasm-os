@@ -223,7 +223,15 @@ func handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	// 3. Docker containers (read-only)
 	dockerOut := ""
 	if _, err := exec.LookPath("docker"); err == nil {
-		dockerOut = runReadOnlyCmd(3*time.Second, "sh", "-c", "docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' 2>&1 | head -n 30")
+		out, derr := runDocker(3*time.Second, "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}")
+		if derr != nil && out == "" {
+			out = derr.Error()
+		}
+		lines := strings.Split(out, "\n")
+		if len(lines) > 30 {
+			lines = lines[:30]
+		}
+		dockerOut = strings.Join(lines, "\n")
 	}
 
 	// 4. Disk & Inode health
@@ -2056,6 +2064,17 @@ func runCmdOut(timeout time.Duration, name string, args ...string) (string, erro
 	return strings.TrimSpace(buf.String()), err
 }
 
+func runDocker(timeout time.Duration, args ...string) (string, error) {
+	out, err := runCmdOut(timeout, "docker", args...)
+	if err != nil && os.Geteuid() != 0 {
+		sudoArgs := append([]string{"-n", "docker"}, args...)
+		if sout, serr := runCmdOut(timeout, "sudo", sudoArgs...); serr == nil || !strings.Contains(sout, "password is required") {
+			return sout, serr
+		}
+	}
+	return out, err
+}
+
 func runUfw(args ...string) (string, error) {
 	if os.Geteuid() == 0 {
 		return runCmdOut(5*time.Second, "ufw", args...)
@@ -2577,7 +2596,7 @@ func handleAppsList(w http.ResponseWriter, r *http.Request) {
 		out, _ := runCmdOut(10*time.Second, "apk", "info", "-v")
 		for _, line := range strings.Split(out, "\n") {
 			line = strings.TrimSpace(line)
-			if line == "" {
+			if line == "" || strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "ERROR:") {
 				continue
 			}
 			// split last-but-one hyphen for name-ver-rel
@@ -2600,7 +2619,7 @@ func handleAppsList(w http.ResponseWriter, r *http.Request) {
 		upOut, _ := runCmdOut(10*time.Second, "apk", "version", "-l", "<")
 		for _, line := range strings.Split(upOut, "\n") {
 			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "Installed:") {
+			if line == "" || strings.HasPrefix(line, "Installed:") || strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "ERROR:") {
 				continue
 			}
 			fields := strings.Fields(line)
@@ -2787,7 +2806,7 @@ func handleCleanerScan(w http.ResponseWriter, r *http.Request) {
 
 	// 5. Docker prune (if docker is available)
 	if _, err := exec.LookPath("docker"); err == nil {
-		if out, derr := runCmdOut(5*time.Second, "docker", "system", "df"); derr == nil && out != "" {
+		if out, derr := runDocker(5*time.Second, "system", "df"); derr == nil && out != "" {
 			targets = append(targets, map[string]any{
 				"id":    "docker",
 				"name":  "Docker Unused Images & Cache",
@@ -2863,7 +2882,7 @@ func handleCleanerClean(w http.ResponseWriter, r *http.Request) {
 		}
 		out = fmt.Sprintf("Cleared %d npm cache directory(s).", removed)
 	case "docker":
-		out, err = runCmdOut(60*time.Second, "docker", "system", "prune", "-f")
+		out, err = runDocker(60*time.Second, "system", "prune", "-f")
 	default:
 		writeErr(w, http.StatusBadRequest, "unknown cleanup target")
 		return

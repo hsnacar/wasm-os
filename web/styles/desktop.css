@@ -1,6 +1,6 @@
 /* Top OS Panel */
 .os-topbar {
-  height: 28px;
+  height: 32px;
   background: rgba(10, 14, 22, 0.85);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
@@ -17,16 +17,21 @@
 .topbar-right { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 
 .topbar-btn {
-  background: rgba(255, 255, 255, 0.06);
+  background: transparent;
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: 6px;
-  padding: 3px 9px;
+  padding: 3px 8px;
   font-size: 11px;
+  line-height: 1.25;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
 }
-.topbar-btn:hover { background: rgba(255, 255, 255, 0.14); }
-.topbar-btn.icon-only { padding: 3px 7px; font-size: 13px; }
+.topbar-btn:hover { background: rgba(255, 255, 255, 0.11); border-color: var(--border); }
+.topbar-btn.icon-only { padding: 3px 7px; font-size: 12px; }
 .active-app { color: var(--muted); font-weight: 400; }
 .tile-controls {
   display: flex;
@@ -39,7 +44,7 @@
 /* macOS Control Center Popover */
 .control-center {
   position: fixed;
-  top: 38px;
+  top: 40px;
   right: 12px;
   width: 280px;
   background: rgba(22, 28, 39, 0.94);

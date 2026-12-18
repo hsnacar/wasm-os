@@ -54,7 +54,7 @@ export function initFirewallModule() {
         </div>
         <div class="monitor-card" style="flex:1;min-height:0;display:flex;flex-direction:column;">
           <h4 data-i18n="ufwRulesListTitle">Aktif Kurallar</h4>
-          <div id="ufw-rules-list" style="overflow:auto;display:flex;flex-direction:column;gap:4px;"></div>
+          <div id="ufw-rules-list" style="overflow:auto;display:flex;flex-direction:column;gap:4px;"><div class="empty" data-i18n="loading">Yükleniyor...</div></div>
         </div>
       </div>
 

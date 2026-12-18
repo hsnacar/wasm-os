@@ -26,6 +26,14 @@ export function focusWindow(winId) {
   if (label) label.textContent = titleEl ? titleEl.textContent.trim() : "WasmOS";
 }
 
+export function syncActiveAppLabel(winId) {
+  if (runtime.activeWinId !== winId) return;
+  const win = document.getElementById(winId);
+  const titleEl = win?.querySelector(".win-title");
+  const label = document.getElementById("active-app-label");
+  if (label) label.textContent = titleEl ? titleEl.textContent.trim() : "WasmOS";
+}
+
 export function openWindow(winId) {
   const win = document.getElementById(winId);
   if (!win) return;

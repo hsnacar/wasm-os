@@ -6,7 +6,7 @@ import { createToolbar } from "../../components/Toolbar.js";
 import { apiUrl } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
 import { runtime, escapeHtml, formatBytes } from "../../core/state.js";
-import { openWindow } from "../../core/windowManager.js";
+import { openWindow, syncActiveAppLabel } from "../../core/windowManager.js";
 import { openFileByType } from "../media/media.js";
 import {
   openCreateModal,
@@ -423,6 +423,7 @@ export function createFileManagerWindow(initialPath = "/") {
       section.querySelector(".fm-filter").value = "";
       state.selectedName = "";
       section.querySelector(".fm-path").textContent = state.path;
+      syncActiveAppLabel(winId);
       section.querySelector(".nc-remote-title").textContent = `🐧 ${runtime.currentUser}@${runtime.currentHostname}: ${state.path}`;
       const tbody = section.querySelector(".fm-tbody");
       tbody.innerHTML = `<tr><td colspan="4" class="empty">${t("loading")}</td></tr>`;

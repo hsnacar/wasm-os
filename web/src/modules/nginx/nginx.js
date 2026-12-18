@@ -22,14 +22,14 @@ export function initNginxModule() {
         items: [
           { type: "button", className: "tab active", text: "Domainler & Portlar", i18n: "ngxTabRoutes", dataset: { ngxtab: "routes" } },
           { type: "button", className: "tab", text: "Siteler / Config", i18n: "ngxTabConfig", dataset: { ngxtab: "config" } },
-          { type: "button", className: "tab", text: "Error Log", dataset: { ngxtab: "error" } },
-          { type: "button", className: "tab", text: "Access Log", dataset: { ngxtab: "access" } },
+          { type: "button", className: "tab", text: "Hata Logu", i18n: "ngxTabError", dataset: { ngxtab: "error" } },
+          { type: "button", className: "tab", text: "Erişim Logu", i18n: "ngxTabAccess", dataset: { ngxtab: "access" } },
         ],
       },
       {
         items: [
           { type: "span", id: "ngx-status-pill", className: "perm-badge", text: "-" },
-          { type: "button", id: "btn-ngx-reload", className: "btn btn-sm", text: "↻ Reload", onClick: reloadNginx },
+          { type: "button", id: "btn-ngx-reload", className: "btn btn-sm", text: "↻ Yenile", i18n: "ngxReloadBtn", onClick: reloadNginx },
           { type: "button", id: "btn-ngx-refresh", className: "btn btn-sm", text: "↻", onClick: refreshNginxWindow },
         ],
       },
@@ -156,7 +156,7 @@ function renderNginxRoutes(routes) {
 
   list.innerHTML = "";
   if (filtered.length === 0) {
-    list.innerHTML = `<div class="empty">-</div>`;
+    list.innerHTML = `<div class="empty">${t("ngxNoRoutes")}</div>`;
     return;
   }
 
