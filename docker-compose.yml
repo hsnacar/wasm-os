@@ -4,12 +4,22 @@ services:
     container_name: wasm-linux-explorer
     ports:
       - "8080:8080"
+      - "9090-9095:9090-9095"
     cap_add:
       - NET_ADMIN
     environment:
       - WORKSPACE_DIR=/
     volumes:
       - explorer_workspace:/workspace
+
+  test-vps:
+    image: alpine:3.20
+    container_name: wasmos-test-vps
+    ports:
+      - "2222:22"
+    volumes:
+      - ./test-vps/sshd-linux:/usr/local/bin/test-sshd:ro
+    command: ["/usr/local/bin/test-sshd"]
 
 volumes:
   explorer_workspace:

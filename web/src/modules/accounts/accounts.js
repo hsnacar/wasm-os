@@ -67,7 +67,7 @@ export function initAccountsModule() {
                 <label class="field-label" data-i18n="accPinLabel">PIN (4-6 hane, opsiyonel)</label>
                 <input id="acc-pin" class="modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="••••" />
               </div>
-              <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.4fr 1fr 0.8fr; gap: 8px;">
+              <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.4fr 1fr 0.7fr 0.7fr; gap: 8px;">
                 <div>
                   <label class="field-label" data-i18n="accHostLabel">VPS IP / Host</label>
                   <input id="acc-host" class="modal-input" type="text" placeholder="89.163.213.110" />
@@ -77,13 +77,29 @@ export function initAccountsModule() {
                   <input id="acc-ssh-user" class="modal-input" type="text" placeholder="ubuntu" value="ubuntu" />
                 </div>
                 <div>
+                  <label class="field-label" data-i18n="accSshPortLabel">SSH Port</label>
+                  <input id="acc-ssh-port" class="modal-input" type="number" value="22" placeholder="22" />
+                </div>
+                <div>
                   <label class="field-label" data-i18n="accTunnelPortLabel">Tünel Portu</label>
-                  <input id="acc-tunnel-port" class="modal-input" type="number" value="9090" placeholder="9090" />
+                  <input id="acc-tunnel-port" class="modal-input" type="number" value="9091" placeholder="9091" />
+                </div>
+                <div style="grid-column: span 2;">
+                  <label class="field-label" data-i18n="accSshPassLabel">SSH Şifre (otomatik kurulum için)</label>
+                  <input id="acc-ssh-pass" class="modal-input" type="password" placeholder="••••••" />
+                </div>
+                <div style="grid-column: span 2;">
+                  <label class="field-label" data-i18n="accSshKeyLabel">SSH Private Key (opsiyonel)</label>
+                  <input id="acc-ssh-key" class="modal-input" type="text" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
                 </div>
               </div>
             </div>
             <p id="acc-form-error" class="warning"></p>
-            <button id="btn-add-account" class="btn btn-primary btn-sm" style="margin-top:4px;" data-i18n="addAccountBtn">Hesap Ekle</button>
+            <p id="acc-form-status" class="subtitle-inline" style="margin:4px 0;min-height:14px;"></p>
+            <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
+              <button id="btn-add-account" class="btn btn-primary btn-sm" data-i18n="addAccountBtn">Hesap Ekle</button>
+              <button id="btn-deploy-account" class="btn btn-sm" style="display:none;" data-i18n="deployAccountBtn">🚀 Kur & Tüneli Başlat</button>
+            </div>
           </div>
         </div>
 
@@ -232,7 +248,66 @@ export function initAccountsModule() {
   };
 
   document.getElementById("acc-type").onchange = (e) => {
-    document.getElementById("acc-vps-fields").style.display = e.target.value === "remote" ? "grid" : "none";
+    const isRemote = e.target.value === "remote";
+    document.getElementById("acc-vps-fields").style.display = isRemote ? "grid" : "none";
+    document.getElementById("btn-deploy-account").style.display = isRemote ? "inline-flex" : "none";
+  };
+
+  document.getElementById("btn-deploy-account").onclick = async () => {
+    const name = document.getElementById("acc-name").value.trim();
+    const pin = document.getElementById("acc-pin").value.trim();
+    const host = document.getElementById("acc-host").value.trim();
+    const sshUser = document.getElementById("acc-ssh-user").value.trim() || "ubuntu";
+    const sshPort = Number(document.getElementById("acc-ssh-port").value) || 22;
+    const tunnelPort = Number(document.getElementById("acc-tunnel-port").value) || 9091;
+    const password = document.getElementById("acc-ssh-pass").value;
+    const privateKey = document.getElementById("acc-ssh-key").value.trim();
+    const errEl = document.getElementById("acc-form-error");
+    const stEl = document.getElementById("acc-form-status");
+    if (!name || !host || (!password && !privateKey)) {
+      errEl.textContent = t("deployMissingErr");
+      return;
+    }
+    errEl.textContent = "";
+    stEl.textContent = t("deployingMsg");
+    stEl.style.color = "#8b949e";
+    try {
+      const res = await fetch("/api/vps/deploy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host, sshPort, sshUser, password, privateKey, tunnelPort }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        errEl.textContent = data.error || "Deploy failed";
+        stEl.textContent = "";
+        return;
+      }
+      const list = getAccountsList();
+      list.push({
+        id: `acc-${Date.now()}`,
+        name,
+        type: "remote",
+        vpsHost: host,
+        sshUser,
+        sshPort,
+        tunnelPort,
+        endpoint: `http://localhost:${tunnelPort}`,
+        pinHash: pin ? hashPinWithWasm(pin) : "",
+      });
+      saveAccounts();
+      document.getElementById("acc-name").value = "";
+      document.getElementById("acc-host").value = "";
+      document.getElementById("acc-ssh-pass").value = "";
+      document.getElementById("acc-ssh-key").value = "";
+      document.getElementById("acc-pin").value = "";
+      stEl.textContent = `✓ ${data.remoteDir} (${data.endpoint})`;
+      stEl.style.color = "#3fb950";
+      renderAccountUI();
+    } catch (err) {
+      errEl.textContent = err.message || String(err);
+      stEl.textContent = "";
+    }
   };
 
   document.getElementById("btn-add-account").onclick = () => {
