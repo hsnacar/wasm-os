@@ -42,6 +42,10 @@ if ! docker info >/dev/null 2>&1; then
   if command -v colima >/dev/null 2>&1; then
     echo "Starting Colima..."
     colima start
+    if ! docker info >/dev/null 2>&1; then
+      echo "Colima socket unreachable, restarting Colima..."
+      colima restart
+    fi
   else
     echo "Error: Docker daemon is not running." >&2
     exit 1

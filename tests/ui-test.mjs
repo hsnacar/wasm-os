@@ -100,6 +100,7 @@ async function run() {
     "/src/components/OsWindow.js",
     "/src/components/Toolbar.js",
     "/src/modules/accounts/accounts.js",
+    "/src/modules/apps/apps.js",
     "/src/modules/browser/browser.js",
     "/src/modules/desktop/desktop.js",
     "/src/modules/files/files.js",
@@ -174,11 +175,38 @@ async function run() {
 
   await jsonReq("/api/delete", { path: "/__ui_e2e_proj" });
 
-  // 8. UFW & Nginx Endpoints
+  // 8. UFW, Nginx & Apps Endpoints + Today's UI Modules
   const ufwSt = await jsonReq("/api/ufw/status");
-  assert("API /api/ufw/status", ufwSt.status === 200 && typeof ufwSt.data.installed === "boolean");
+  assert("API /api/ufw/status (installed)", ufwSt.status === 200 && ufwSt.data.installed === true && typeof ufwSt.data.active === "boolean");
+  const ufwLogs = await jsonReq("/api/ufw/logs");
+  assert("API /api/ufw/logs", ufwLogs.status === 200 && Array.isArray(ufwLogs.data.lines));
+  const ufwBad = await jsonReq("/api/ufw/rule", { action: "allow", target: "80;rm -rf /" });
+  assert("Security: /api/ufw/rule rejects shell injection", ufwBad.status === 400);
+
   const ngxSt = await jsonReq("/api/nginx/status");
-  assert("API /api/nginx/status", ngxSt.status === 200 && typeof ngxSt.data.installed === "boolean");
+  assert("API /api/nginx/status (installed + sites)", ngxSt.status === 200 && ngxSt.data.installed === true && Array.isArray(ngxSt.data.sites) && ngxSt.data.sites.length > 0);
+  const ngxSite = await jsonReq("/api/nginx/site?path=/etc/nginx/nginx.conf");
+  assert("API /api/nginx/site reads nginx.conf", ngxSite.status === 200 && typeof ngxSite.data.content === "string" && ngxSite.data.content.length > 20);
+  const ngxBad = await jsonReq("/api/nginx/site?path=/etc/passwd");
+  assert("Security: /api/nginx/site blocks /etc/passwd", ngxBad.status === 400);
+  const ngxLogs = await jsonReq("/api/nginx/logs?type=error");
+  assert("API /api/nginx/logs", ngxLogs.status === 200 && Array.isArray(ngxLogs.data.lines));
+
+  const appsSt = await jsonReq("/api/apps/list");
+  assert("API /api/apps/list (apk/apt + installed + updateCount)", appsSt.status === 200 && ["apk", "apt"].includes(appsSt.data.manager) && Array.isArray(appsSt.data.installed) && appsSt.data.installed.length > 10 && typeof appsSt.data.updateCount === "number");
+
+  // 9. Frontend Module Feature Audits (Apps, Browser, CodeMirror/Prettier/Markdown, PDF.js)
+  const appsJs = moduleTexts[modulePaths.indexOf("/src/modules/apps/apps.js")];
+  assert("UI Module Apps: update/upgrade summary + auto updates tab", appsJs.includes("appsUpdatesReady") && appsJs.includes('currentAppsTab = "updates"'));
+
+  const browserJs = moduleTexts[modulePaths.indexOf("/src/modules/browser/browser.js")];
+  assert("UI Module Browser: Responsive + Eruda DevTools + JSON tree", browserJs.includes("br-vp-mobile") && browserJs.includes("eruda.min.js") && browserJs.includes("buildJsonTree"));
+
+  const inspectorJs = moduleTexts[modulePaths.indexOf("/src/modules/inspector/inspector.js")];
+  assert("UI Module Inspector: CodeMirror + Prettier + Marked + Highlight.js", inspectorJs.includes("CodeMirror.fromTextArea") && inspectorJs.includes("window.prettier.format") && inspectorJs.includes("window.marked.parse") && inspectorJs.includes("window.hljs"));
+
+  const mediaJs = moduleTexts[modulePaths.indexOf("/src/modules/media/media.js")];
+  assert("UI Module Media: PDF.js viewer + page controls", mediaJs.includes("window.pdfjsLib") && mediaJs.includes("media-pdf-prev") && mediaJs.includes("media-pdf-next"));
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

@@ -18,6 +18,7 @@ import { initLogsModule } from "./modules/logs/logs.js";
 import { initProjectsModule } from "./modules/projects/projects.js";
 import { initFirewallModule } from "./modules/firewall/firewall.js";
 import { initNginxModule } from "./modules/nginx/nginx.js";
+import { initAppsModule } from "./modules/apps/apps.js";
 
 // Portable profile API (kept for export/import readiness)
 window.WasmOSProfile = {
@@ -45,6 +46,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initLogsModule();
   initFirewallModule();
   initNginxModule();
+  initAppsModule();
   initDesktopModule();
   initProjectsModule();
 

@@ -1780,14 +1780,26 @@ func runCmdOut(timeout time.Duration, name string, args ...string) (string, erro
 	return strings.TrimSpace(buf.String()), err
 }
 
+func runUfw(args ...string) (string, error) {
+	if os.Geteuid() == 0 {
+		return runCmdOut(5*time.Second, "ufw", args...)
+	}
+	sudoArgs := append([]string{"-n", "ufw"}, args...)
+	return runCmdOut(5*time.Second, "sudo", sudoArgs...)
+}
+
 func handleUfwStatus(w http.ResponseWriter, r *http.Request) {
 	if _, err := exec.LookPath("ufw"); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"installed": false, "active": false, "rules": []any{}})
 		return
 	}
-	out, err := runCmdOut(5*time.Second, "ufw", "status", "numbered")
+	out, err := runUfw("status", "numbered")
 	if err != nil && out == "" {
 		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err != nil && strings.Contains(strings.ToLower(out), "error:") {
+		writeErr(w, http.StatusForbidden, out)
 		return
 	}
 	active := false
@@ -1865,7 +1877,7 @@ func handleUfwRule(w http.ResponseWriter, r *http.Request) {
 	} else {
 		args = append(args, req.Target)
 	}
-	out, err := runCmdOut(5*time.Second, "ufw", args...)
+	out, err := runUfw(args...)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, out)
 		return
@@ -1885,7 +1897,7 @@ func handleUfwDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "valid rule number required")
 		return
 	}
-	out, err := runCmdOut(5*time.Second, "ufw", "--force", "delete", strconv.Itoa(req.Num))
+	out, err := runUfw("--force", "delete", strconv.Itoa(req.Num))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, out)
 		return
@@ -1908,9 +1920,9 @@ func handleUfwToggle(w http.ResponseWriter, r *http.Request) {
 	var out string
 	var err error
 	if req.Enable {
-		out, err = runCmdOut(5*time.Second, "ufw", "--force", "enable")
+		out, err = runUfw("--force", "enable")
 	} else {
-		out, err = runCmdOut(5*time.Second, "ufw", "disable")
+		out, err = runUfw("disable")
 	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, out)
@@ -2095,6 +2107,165 @@ func handleNginxLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"source": logPath, "lines": lines})
 }
 
+// ============================================================
+// Apps / Package Manager (apt / apk)
+// ============================================================
+func runPrivileged(timeout time.Duration, name string, args ...string) (string, error) {
+	if os.Geteuid() == 0 {
+		return runCmdOut(timeout, name, args...)
+	}
+	sudoArgs := append([]string{"-n", name}, args...)
+	return runCmdOut(timeout, "sudo", sudoArgs...)
+}
+
+func detectPkgManager() string {
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		return "apt"
+	}
+	if _, err := exec.LookPath("apk"); err == nil {
+		return "apk"
+	}
+	return ""
+}
+
+func handleAppsList(w http.ResponseWriter, r *http.Request) {
+	mgr := detectPkgManager()
+	if mgr == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"manager": "none", "installed": []any{}, "upgradable": []any{}, "updateCount": 0})
+		return
+	}
+
+	var installed []map[string]string
+	var upgradable []map[string]string
+
+	if mgr == "apt" {
+		out, _ := runCmdOut(10*time.Second, "dpkg-query", "-W", "-f=${Package}\t${Version}\t${binary:Summary}\n")
+		for _, line := range strings.Split(out, "\n") {
+			if line == "" {
+				continue
+			}
+			parts := strings.SplitN(line, "\t", 3)
+			pkg := parts[0]
+			ver := ""
+			desc := ""
+			if len(parts) > 1 {
+				ver = parts[1]
+			}
+			if len(parts) > 2 {
+				desc = parts[2]
+			}
+			installed = append(installed, map[string]string{"name": pkg, "version": ver, "summary": desc})
+		}
+
+		upOut, _ := runCmdOut(10*time.Second, "apt", "list", "--upgradable")
+		for _, line := range strings.Split(upOut, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "Listing") || strings.HasPrefix(line, "WARNING:") {
+				continue
+			}
+			// e.g. curl/noble-updates 8.5.0-2ubuntu10.6 amd64 [upgradable from: 8.5.0-2ubuntu10.5]
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				name := strings.SplitN(fields[0], "/", 2)[0]
+				newVer := fields[1]
+				oldVer := ""
+				if idx := strings.Index(line, "upgradable from: "); idx != -1 {
+					oldVer = strings.TrimSuffix(line[idx+len("upgradable from: "):], "]")
+				}
+				upgradable = append(upgradable, map[string]string{"name": name, "version": oldVer, "newVersion": newVer})
+			}
+		}
+	} else if mgr == "apk" {
+		out, _ := runCmdOut(10*time.Second, "apk", "info", "-v")
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			// split last-but-one hyphen for name-ver-rel
+			idx := strings.LastIndex(line, "-")
+			if idx > 0 {
+				idx2 := strings.LastIndex(line[:idx], "-")
+				if idx2 > 0 {
+					idx = idx2
+				}
+			}
+			name := line
+			ver := ""
+			if idx > 0 {
+				name = line[:idx]
+				ver = line[idx+1:]
+			}
+			installed = append(installed, map[string]string{"name": name, "version": ver, "summary": "Alpine package"})
+		}
+
+		upOut, _ := runCmdOut(10*time.Second, "apk", "version", "-l", "<")
+		for _, line := range strings.Split(upOut, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "Installed:") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && fields[1] == "<" {
+				upgradable = append(upgradable, map[string]string{"name": fields[0], "version": fields[0], "newVersion": fields[2]})
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"manager":     mgr,
+		"installed":   installed,
+		"upgradable":  upgradable,
+		"updateCount": len(upgradable),
+	})
+}
+
+func handleAppsUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	mgr := detectPkgManager()
+	var out string
+	var err error
+	if mgr == "apt" {
+		out, err = runPrivileged(60*time.Second, "apt-get", "update")
+	} else if mgr == "apk" {
+		out, err = runPrivileged(60*time.Second, "apk", "update")
+	} else {
+		writeErr(w, http.StatusBadRequest, "no supported package manager (apt/apk)")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, out)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
+func handleAppsUpgrade(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	mgr := detectPkgManager()
+	var out string
+	var err error
+	if mgr == "apt" {
+		out, err = runPrivileged(180*time.Second, "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "upgrade", "-y")
+	} else if mgr == "apk" {
+		out, err = runPrivileged(180*time.Second, "apk", "upgrade")
+	} else {
+		writeErr(w, http.StatusBadRequest, "no supported package manager (apt/apk)")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, out)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
 func main() {
 	workspaceRoot = os.Getenv("WORKSPACE_DIR")
 	if workspaceRoot == "" {
@@ -2147,6 +2318,9 @@ func main() {
 	mux.HandleFunc("/api/nginx/save", handleNginxSave)
 	mux.HandleFunc("/api/nginx/reload", handleNginxReload)
 	mux.HandleFunc("/api/nginx/logs", handleNginxLogs)
+	mux.HandleFunc("/api/apps/list", handleAppsList)
+	mux.HandleFunc("/api/apps/update", handleAppsUpdate)
+	mux.HandleFunc("/api/apps/upgrade", handleAppsUpgrade)
 	mux.HandleFunc("/api/profile/state", handleProfileState)
 	mux.HandleFunc("/api/bundle/export", handleBundleExport)
 	mux.HandleFunc("/api/bundle/import", handleBundleImport)
