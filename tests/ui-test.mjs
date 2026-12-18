@@ -102,6 +102,7 @@ async function run() {
     "/src/modules/accounts/accounts.js",
     "/src/modules/apps/apps.js",
     "/src/modules/browser/browser.js",
+    "/src/modules/cleaner/cleaner.js",
     "/src/modules/desktop/desktop.js",
     "/src/modules/files/files.js",
     "/src/modules/firewall/firewall.js",
@@ -194,6 +195,9 @@ async function run() {
 
   const appsSt = await jsonReq("/api/apps/list");
   assert("API /api/apps/list (apk/apt + installed + updateCount)", appsSt.status === 200 && ["apk", "apt"].includes(appsSt.data.manager) && Array.isArray(appsSt.data.installed) && appsSt.data.installed.length > 10 && typeof appsSt.data.updateCount === "number");
+
+  const cleanSt = await jsonReq("/api/cleaner/scan");
+  assert("API /api/cleaner/scan (targets + largeDirs)", cleanSt.status === 200 && Array.isArray(cleanSt.data.targets) && Array.isArray(cleanSt.data.largeDirs));
 
   // 9. Frontend Module Feature Audits (Apps, Browser, CodeMirror/Prettier/Markdown, PDF.js)
   const appsJs = moduleTexts[modulePaths.indexOf("/src/modules/apps/apps.js")];

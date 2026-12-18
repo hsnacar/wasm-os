@@ -129,28 +129,34 @@ export function setMonTab(tab) {
 export async function loadSysInfo() {
   const pill = document.getElementById("sysinfo-pill");
   const mon = document.getElementById("mon-linux-details");
+  const acc = getActiveAccount();
+  const topUser = document.getElementById("topbar-user");
+  const hudOs = document.getElementById("hud-os");
+  const hudHost = document.getElementById("hud-host");
   try {
     const res = await fetch(apiUrl("/api/sysinfo"));
+    if (!res.ok) throw new Error("offline");
     const info = await res.json();
     runtime.currentUser = info.user || "user";
     runtime.currentHostname = info.hostname || "linux";
     runtime.currentRootPath = info.root || "/";
-    const acc = getActiveAccount();
     if (pill) pill.textContent = `${info.distro} (${info.arch}) • ${runtime.currentUser}@${runtime.currentHostname}`;
-    const topUser = document.getElementById("topbar-user");
     if (topUser) topUser.textContent = `${acc.name} (${runtime.currentUser})`;
-    const hudOs = document.getElementById("hud-os");
     if (hudOs) hudOs.textContent = `${info.distro} (${info.arch})`;
-    const hudHost = document.getElementById("hud-host");
     if (hudHost) hudHost.textContent = `${runtime.currentUser}@${runtime.currentHostname}`;
     if (mon) {
       mon.innerHTML =
         `OS: <strong>${info.distro}</strong> (${info.os}/${info.arch})<br>` +
         `User/Host: <strong>${runtime.currentUser}@${runtime.currentHostname}</strong> • Root: <strong>${info.root}</strong>`;
     }
+    return true;
   } catch {
+    if (topUser) topUser.textContent = `${acc.name} (Offline)`;
     if (pill) pill.textContent = "Offline";
     if (mon) mon.textContent = "Offline";
+    if (hudOs) hudOs.textContent = "Offline";
+    if (hudHost) hudHost.textContent = acc.vpsHost || acc.endpoint || "Offline";
+    return false;
   }
 }
 

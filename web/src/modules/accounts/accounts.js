@@ -22,6 +22,7 @@ import { renderDesktopProjects } from "../projects/projects.js";
 import { checkNginxAvailability } from "../nginx/nginx.js";
 import { refreshUfw } from "../firewall/firewall.js";
 import { refreshApps } from "../apps/apps.js";
+import { scanDiskCleaner } from "../cleaner/cleaner.js";
 
 let pendingSwitchAccount = null;
 
@@ -244,7 +245,13 @@ async function applyAccountSwitch(acc) {
   setActiveAccountId(acc.id);
   saveAccounts();
   renderAccountUI();
-  await loadSysInfo();
+  const topUser = document.getElementById("topbar-user");
+  if (topUser) topUser.textContent = `${acc.name} (...)`;
+  const online = await loadSysInfo();
+  if (!online && acc.type === "remote") {
+    const sshCmd = `ssh -N -L ${acc.tunnelPort || 9090}:127.0.0.1:18080 ${acc.sshUser || "ubuntu"}@${acc.vpsHost || ""}`;
+    alert(`"${acc.name}" bağlantısı kurulamadı (localhost:${acc.tunnelPort || 9090}).\n\nSSH tünelini açın:\n${sshCmd}`);
+  }
   await loadLiveMetrics();
   await loadListeningPorts();
   syncAccountTermCwd();
@@ -252,6 +259,7 @@ async function applyAccountSwitch(acc) {
   checkNginxAvailability();
   if (document.getElementById("win-ufw")?.style.display !== "none") refreshUfw();
   if (document.getElementById("win-apps")?.style.display !== "none") refreshApps();
+  if (document.getElementById("win-cleaner")?.style.display !== "none") scanDiskCleaner();
   runtime.fileManagers.forEach((fm) => fm.refresh());
   if (document.getElementById("win-monitor").style.display !== "none") {
     loadDiagnostics();

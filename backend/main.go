@@ -2266,6 +2266,218 @@ func handleAppsUpgrade(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
 }
 
+// ============================================================
+// Disk Cleaner & Space Analyzer
+// ============================================================
+func dirSizeBytes(path string) (int64, int) {
+	var total int64
+	var count int
+	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			total += info.Size()
+			count++
+		}
+		return nil
+	})
+	return total, count
+}
+
+func oldLogsStats() (int64, int, []string) {
+	var total int64
+	var count int
+	var files []string
+	_ = filepath.WalkDir("/var/log", func(p string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasSuffix(name, ".gz") || strings.HasSuffix(name, ".old") || strings.HasSuffix(name, ".1") || strings.HasSuffix(name, ".2") {
+			if info, ierr := d.Info(); ierr == nil {
+				total += info.Size()
+				count++
+				files = append(files, p)
+			}
+		}
+		return nil
+	})
+	return total, count, files
+}
+
+func handleCleanerScan(w http.ResponseWriter, r *http.Request) {
+	var targets []map[string]any
+
+	// 1. APT cache
+	if _, err := os.Stat("/var/cache/apt/archives"); err == nil {
+		sz, cnt := dirSizeBytes("/var/cache/apt/archives")
+		targets = append(targets, map[string]any{
+			"id":    "apt",
+			"name":  "APT Package Cache",
+			"path":  "/var/cache/apt/archives",
+			"bytes": sz,
+			"count": cnt,
+		})
+	}
+
+	// 2. Systemd Journal logs
+	if _, err := exec.LookPath("journalctl"); err == nil {
+		out, _ := runCmdOut(4*time.Second, "journalctl", "--disk-usage")
+		var jBytes int64
+		// e.g. "Archived and active journals take up 216.0M in the file system."
+		for _, tok := range strings.Fields(out) {
+			if strings.HasSuffix(tok, "G") || strings.HasSuffix(tok, "M") || strings.HasSuffix(tok, "K") {
+				unit := tok[len(tok)-1]
+				if val, perr := strconv.ParseFloat(tok[:len(tok)-1], 64); perr == nil {
+					if unit == 'G' {
+						jBytes = int64(val * 1024 * 1024 * 1024)
+					} else if unit == 'M' {
+						jBytes = int64(val * 1024 * 1024)
+					} else if unit == 'K' {
+						jBytes = int64(val * 1024)
+					}
+					break
+				}
+			}
+		}
+		targets = append(targets, map[string]any{
+			"id":    "journal",
+			"name":  "Systemd Journal (> 7 days)",
+			"path":  "/var/log/journal",
+			"bytes": jBytes,
+			"count": 1,
+		})
+	}
+
+	// 3. Rotated / Compressed old logs
+	if _, err := os.Stat("/var/log"); err == nil {
+		sz, cnt, _ := oldLogsStats()
+		targets = append(targets, map[string]any{
+			"id":    "old_logs",
+			"name":  "Rotated Logs (*.gz, *.1, *.old)",
+			"path":  "/var/log",
+			"bytes": sz,
+			"count": cnt,
+		})
+	}
+
+	// 4. npm cache
+	npmDirs := []string{"/root/.npm/_cacache", "/home/ubuntu/.npm/_cacache"}
+	var npmBytes int64
+	var npmCount int
+	npmPath := ""
+	for _, nd := range npmDirs {
+		if _, err := os.Stat(nd); err == nil {
+			sz, cnt := dirSizeBytes(nd)
+			npmBytes += sz
+			npmCount += cnt
+			if npmPath == "" {
+				npmPath = nd
+			}
+		}
+	}
+	if npmPath != "" {
+		targets = append(targets, map[string]any{
+			"id":    "npm_cache",
+			"name":  "npm Cache (_cacache)",
+			"path":  npmPath,
+			"bytes": npmBytes,
+			"count": npmCount,
+		})
+	}
+
+	// 5. Docker prune (if docker is available)
+	if _, err := exec.LookPath("docker"); err == nil {
+		if out, derr := runCmdOut(5*time.Second, "docker", "system", "df"); derr == nil && out != "" {
+			targets = append(targets, map[string]any{
+				"id":    "docker",
+				"name":  "Docker Unused Images & Cache",
+				"path":  "docker system prune -f",
+				"bytes": int64(0),
+				"count": 1,
+				"note":  out,
+			})
+		}
+	}
+
+	// 6. Largest top-level directories
+	var largeDirs []map[string]any
+	duOut, _ := runCmdOut(8*time.Second, "sh", "-c", "du -sk /var/* /home/* /opt/* /workspace/* 2>/dev/null | sort -rn | head -n 12")
+	for _, line := range strings.Split(duOut, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			kb, _ := strconv.ParseInt(fields[0], 10, 64)
+			largeDirs = append(largeDirs, map[string]any{
+				"path":  fields[1],
+				"bytes": kb * 1024,
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"targets":   targets,
+		"largeDirs": largeDirs,
+	})
+}
+
+func handleCleanerClean(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	var out string
+	var err error
+	switch req.Target {
+	case "apt":
+		out, err = runPrivileged(30*time.Second, "apt-get", "clean")
+	case "journal":
+		out, err = runPrivileged(30*time.Second, "journalctl", "--vacuum-time=7d")
+	case "old_logs":
+		_, _, files := oldLogsStats()
+		removed := 0
+		for _, f := range files {
+			if rerr := os.Remove(f); rerr == nil {
+				removed++
+			}
+		}
+		if removed == 0 && len(files) > 0 {
+			out, err = runPrivileged(15*time.Second, "sh", "-c", "find /var/log -type f \\( -name '*.gz' -o -name '*.old' -o -name '*.1' -o -name '*.2' \\) -delete")
+		} else {
+			out = fmt.Sprintf("Removed %d rotated log file(s).", removed)
+		}
+	case "npm_cache":
+		removed := 0
+		for _, nd := range []string{"/root/.npm/_cacache", "/home/ubuntu/.npm/_cacache"} {
+			if _, serr := os.Stat(nd); serr == nil {
+				if rerr := os.RemoveAll(nd); rerr == nil {
+					removed++
+				}
+			}
+		}
+		out = fmt.Sprintf("Cleared %d npm cache directory(s).", removed)
+	case "docker":
+		out, err = runCmdOut(60*time.Second, "docker", "system", "prune", "-f")
+	default:
+		writeErr(w, http.StatusBadRequest, "unknown cleanup target")
+		return
+	}
+
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, out)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
 func main() {
 	workspaceRoot = os.Getenv("WORKSPACE_DIR")
 	if workspaceRoot == "" {
@@ -2321,6 +2533,8 @@ func main() {
 	mux.HandleFunc("/api/apps/list", handleAppsList)
 	mux.HandleFunc("/api/apps/update", handleAppsUpdate)
 	mux.HandleFunc("/api/apps/upgrade", handleAppsUpgrade)
+	mux.HandleFunc("/api/cleaner/scan", handleCleanerScan)
+	mux.HandleFunc("/api/cleaner/clean", handleCleanerClean)
 	mux.HandleFunc("/api/profile/state", handleProfileState)
 	mux.HandleFunc("/api/bundle/export", handleBundleExport)
 	mux.HandleFunc("/api/bundle/import", handleBundleImport)
