@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -1173,6 +1174,84 @@ func handleStartDemo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "port": 8000})
 }
 
+func isExternalHostAllowed(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	profileMu.Lock()
+	raw, err := os.ReadFile(profileFilePath)
+	profileMu.Unlock()
+	if err != nil {
+		return false
+	}
+	var doc struct {
+		Preferences struct {
+			AllowedHosts []string `json:"allowedHosts"`
+		} `json:"preferences"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	for _, allowed := range doc.Preferences.AllowedHosts {
+		a := strings.ToLower(strings.TrimSpace(allowed))
+		if a == "" {
+			continue
+		}
+		if h == a || (strings.HasPrefix(a, "*.") && strings.HasSuffix(h, a[1:])) {
+			return true
+		}
+	}
+	return false
+}
+
+func handleProxyExternal(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		writeErr(w, http.StatusBadRequest, "invalid external url")
+		return
+	}
+	if !isExternalHostAllowed(u.Hostname()) {
+		writeErr(w, http.StatusForbidden, "domain not in Control Panel allowlist")
+		return
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (WasmOS Internal Browser)")
+	resp, err := client.Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	ct := resp.Header.Get("Content-Type")
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*;")
+	if strings.Contains(strings.ToLower(ct), "text/html") {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+		html := string(body)
+		baseTag := fmt.Sprintf(`<base href="%s://%s/">`, u.Scheme, u.Host)
+		if idx := strings.Index(strings.ToLower(html), "<head>"); idx != -1 {
+			html = html[:idx+6] + baseTag + html[idx+6:]
+		} else {
+			html = baseTag + html
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write([]byte(html))
+		return
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 16*1024*1024))
+}
+
 func handleProxy(w http.ResponseWriter, r *http.Request) {
 	// Path format: /proxy/<port>/...
 	trimmed := strings.TrimPrefix(r.URL.Path, "/proxy/")
@@ -1596,7 +1675,55 @@ func handleMCP(w http.ResponseWriter, r *http.Request) {
 			},
 			{
 				"name":        "list_ports",
-				"description": "List listening TCP ports inside the Linux container",
+				"description": "List listening TCP ports inside the Linux host",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "find_files",
+				"description": "Recursively search for files or folders by name under a path",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string"}, "q": map[string]any{"type": "string"}},
+					"required":   []string{"q"},
+				},
+			},
+			{
+				"name":        "system_metrics",
+				"description": "Get live CPU, RAM, Disk usage, and load average",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "system_diagnostics",
+				"description": "Get top processes, systemd services, docker containers, SSH config, and disk/inodes",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "tail_logs",
+				"description": "Read last N lines from a system/app log file (e.g. /var/log/auth.log, journalctl)",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"source": map[string]any{"type": "string"}, "lines": map[string]any{"type": "integer"}},
+					"required":   []string{"source"},
+				},
+			},
+			{
+				"name":        "ufw_status",
+				"description": "Get UFW firewall status and numbered rules",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "nginx_status",
+				"description": "Get Nginx status, configured sites, domains, upstream ports, and UP/DOWN health",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "apps_list",
+				"description": "List installed Linux packages (apt/apk) and available updates",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "disk_cleaner_scan",
+				"description": "Scan cleanable caches/old logs and largest disk-consuming directories",
 				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			},
 		}
@@ -1718,9 +1845,36 @@ func dispatchMCPTool(name string, args map[string]any) (string, bool) {
 			out = append(out, fmt.Sprintf("%s:%d (%s)", p.Addr, p.Port, p.Proto))
 		}
 		return strings.Join(out, "\n"), false
+	case "find_files":
+		return callHandlerForMCP(handleFind, fmt.Sprintf("/api/find?path=%s&q=%s", url.QueryEscape(strArg("path")), url.QueryEscape(strArg("q"))))
+	case "system_metrics":
+		return callHandlerForMCP(handleMetrics, "/api/metrics")
+	case "system_diagnostics":
+		return callHandlerForMCP(handleDiagnostics, "/api/diagnostics")
+	case "tail_logs":
+		lines := 100
+		if v, ok := args["lines"].(float64); ok && v > 0 {
+			lines = int(v)
+		}
+		return callHandlerForMCP(handleLogTail, fmt.Sprintf("/api/logs/tail?source=%s&lines=%d", url.QueryEscape(strArg("source")), lines))
+	case "ufw_status":
+		return callHandlerForMCP(handleUfwStatus, "/api/ufw/status")
+	case "nginx_status":
+		return callHandlerForMCP(handleNginxStatus, "/api/nginx/status")
+	case "apps_list":
+		return callHandlerForMCP(handleAppsList, "/api/apps/list")
+	case "disk_cleaner_scan":
+		return callHandlerForMCP(handleCleanerScan, "/api/cleaner/scan")
 	default:
 		return "Unknown tool: " + name, true
 	}
+}
+
+func callHandlerForMCP(fn http.HandlerFunc, targetURL string) (string, bool) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, targetURL, nil)
+	fn(rec, req)
+	return strings.TrimSpace(rec.Body.String()), rec.Code >= 400
 }
 
 // ============================================================
@@ -2783,6 +2937,7 @@ func main() {
 	mux.HandleFunc("/api/bundle/export", handleBundleExport)
 	mux.HandleFunc("/api/bundle/import", handleBundleImport)
 	mux.HandleFunc("/proxy/", handleProxy)
+	mux.HandleFunc("/proxy-ext", handleProxyExternal)
 	mux.HandleFunc("/mcp", handleMCP)
 
 	// Serve static web files (including .wasm with proper MIME type)

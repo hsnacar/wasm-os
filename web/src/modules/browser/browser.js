@@ -5,6 +5,7 @@ import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { apiUrl } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
+import { isHostAllowed, syncProfileToServer } from "../../core/state.js";
 
 let devtoolsEnabled = false;
 let currentViewport = "100%";
@@ -174,7 +175,7 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-export function navigateInternalBrowser(rawInput) {
+export async function navigateInternalBrowser(rawInput) {
   const input = (rawInput ?? document.getElementById("br-url").value).trim();
   const alertEl = document.getElementById("br-security-alert");
   alertEl.style.display = "none";
@@ -188,6 +189,16 @@ export function navigateInternalBrowser(rawInput) {
 
   const match = input.match(/^(?:https?:\/\/)?(?:(?:localhost|127\.0\.0\.1):)?(\d{1,5})(\/[^\s]*)?$/i);
   if (!match) {
+    const candidate = /^https?:\/\//i.test(input) ? input : `https://${input}`;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.hostname && isHostAllowed(parsed.hostname)) {
+        document.getElementById("br-url").value = parsed.href;
+        await syncProfileToServer();
+        document.getElementById("br-frame").src = apiUrl(`/proxy-ext?url=${encodeURIComponent(parsed.href)}`);
+        return;
+      }
+    } catch {}
     alertEl.textContent = t("externalBlocked");
     alertEl.style.display = "block";
     return;

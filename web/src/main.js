@@ -2,7 +2,7 @@
 // WasmOS Entry Point (Modular ES Bootstrap)
 // ============================================================
 import { applyLanguage, getLang } from "./core/i18n.js";
-import { userProfile, setUserProfile, saveProfile } from "./core/state.js";
+import { userProfile, setUserProfile, saveProfile, syncStateFromServer } from "./core/state.js";
 import { initWasm } from "./core/wasm.js";
 import { updateDockState } from "./core/windowManager.js";
 
@@ -36,6 +36,8 @@ window.WasmOSProfile = {
 };
 
 window.addEventListener("DOMContentLoaded", async () => {
+  await syncStateFromServer();
+
   // 1. Mount all OS window modules via unified OsWindow + Toolbar components
   setFileManagerLauncher(createFileManagerWindow);
   initInspectorModule();

@@ -5,6 +5,7 @@
 export const ACCOUNTS_STORAGE_KEY = "wasmos_accounts_v1";
 export const ACTIVE_ACCOUNT_KEY = "wasmos_active_account_v1";
 export const PROFILE_STORAGE_KEY = "wasmos_profile_v1";
+export const PROJECTS_STORAGE_KEY = "wasmos_projects_v1";
 
 export const encoder = new TextEncoder();
 export const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -61,9 +62,47 @@ export function getActiveAccount() {
   return accountsList.find((a) => a.id === activeAccountId) || accountsList[0];
 }
 
+function profileApiUrl(path) {
+  const acc = getActiveAccount();
+  let base = (acc?.endpoint || "").replace(/\/+$/, "");
+  if (!base && acc?.type === "local" && window.location.port && window.location.port !== "8080") {
+    base = `${window.location.protocol}//${window.location.hostname}:8080`;
+  } else if (acc?.type === "remote" && acc?.tunnelPort) {
+    base = `${window.location.protocol}//${window.location.hostname}:${acc.tunnelPort}`;
+  }
+  return `${base}${path}`;
+}
+
 export function saveAccounts() {
   localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accountsList));
   localStorage.setItem(ACTIVE_ACCOUNT_KEY, activeAccountId);
+  saveProfile();
+}
+
+export function loadProjects() {
+  try {
+    const raw = localStorage.getItem(PROJECTS_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return arr;
+    }
+  } catch {}
+  return [];
+}
+
+let projectsList = loadProjects();
+
+export function getProjectsList() {
+  return projectsList;
+}
+
+export function setProjectsList(next) {
+  projectsList = Array.isArray(next) ? next : [];
+}
+
+export function saveProjects() {
+  localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projectsList));
+  saveProfile();
 }
 
 const DEFAULT_PROFILE = {
@@ -72,6 +111,7 @@ const DEFAULT_PROFILE = {
   preferences: {
     lang: localStorage.getItem("wasmos_lang") || "tr",
     fileManager: { viewMode: "list", sortBy: "name", sortAsc: true },
+    allowedHosts: [],
   },
   session: {
     terminal: { cwd: "/", history: [] },
@@ -110,18 +150,125 @@ export function loadProfile() {
 export let userProfile = loadProfile();
 let profileSyncTimer = null;
 
+export async function syncProfileToServer() {
+  try {
+    await fetch(profileApiUrl("/api/profile/state"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(userProfile),
+    });
+  } catch {}
+}
+
 export function saveProfile() {
   userProfile.updatedAt = new Date().toISOString();
+  userProfile.accounts = accountsList;
+  userProfile.activeAccountId = activeAccountId;
+  userProfile.projects = projectsList;
   localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile));
   localStorage.setItem("wasmos_lang", userProfile.preferences.lang);
   clearTimeout(profileSyncTimer);
   profileSyncTimer = setTimeout(() => {
-    fetch("/api/profile/state", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(userProfile),
-    }).catch(() => {});
+    syncProfileToServer();
   }, 400);
+}
+
+export async function syncStateFromServer() {
+  try {
+    const res = await fetch(profileApiUrl("/api/profile/state"));
+    if (!res.ok) return false;
+    const srv = await res.json();
+    let changed = false;
+    if (Array.isArray(srv.projects) && srv.projects.length > 0 && projectsList.length === 0) {
+      projectsList = srv.projects;
+      localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projectsList));
+      changed = true;
+    }
+    if (Array.isArray(srv.accounts) && srv.accounts.length > 0 && accountsList.length <= 1 && !localStorage.getItem(ACCOUNTS_STORAGE_KEY)) {
+      accountsList = srv.accounts;
+      if (srv.activeAccountId) activeAccountId = srv.activeAccountId;
+      localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accountsList));
+      localStorage.setItem(ACTIVE_ACCOUNT_KEY, activeAccountId);
+      changed = true;
+    }
+    if (Array.isArray(srv.preferences?.allowedHosts) && srv.preferences.allowedHosts.length > 0 && getAllowedHosts().length === 0) {
+      userProfile.preferences.allowedHosts = srv.preferences.allowedHosts;
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile));
+      changed = true;
+    }
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
+export function exportFullBackup() {
+  return JSON.stringify(
+    {
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      profile: userProfile,
+      accounts: accountsList,
+      activeAccountId,
+      projects: projectsList,
+    },
+    null,
+    2
+  );
+}
+
+export function importFullBackup(jsonStr) {
+  const data = JSON.parse(jsonStr);
+  if (!data || typeof data !== "object") throw new Error("Invalid backup JSON");
+  if (data.profile && data.profile.schemaVersion === 1) {
+    userProfile = { ...loadProfile(), ...data.profile };
+  }
+  if (Array.isArray(data.accounts) && data.accounts.length > 0) {
+    accountsList = data.accounts;
+    activeAccountId = data.activeAccountId || accountsList[0].id;
+    localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accountsList));
+    localStorage.setItem(ACTIVE_ACCOUNT_KEY, activeAccountId);
+  }
+  if (Array.isArray(data.projects)) {
+    projectsList = data.projects;
+    localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projectsList));
+  }
+  saveProfile();
+}
+
+export function getAllowedHosts() {
+  return Array.isArray(userProfile.preferences?.allowedHosts) ? userProfile.preferences.allowedHosts : [];
+}
+
+export function normalizeHostInput(raw) {
+  let s = (raw || "").trim().toLowerCase();
+  s = s.replace(/^https?:\/\//, "").split("/")[0].split(":")[0].trim();
+  return s;
+}
+
+export function isHostAllowed(hostname) {
+  const h = normalizeHostInput(hostname);
+  if (!h) return false;
+  return getAllowedHosts().some((allowed) => h === allowed || (allowed.startsWith("*.") && h.endsWith(allowed.slice(1))));
+}
+
+export async function addAllowedHost(raw) {
+  const host = normalizeHostInput(raw);
+  if (!host) return false;
+  const list = getAllowedHosts();
+  if (!list.includes(host)) {
+    userProfile.preferences.allowedHosts = [...list, host];
+    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile));
+    await syncProfileToServer();
+  }
+  return true;
+}
+
+export async function removeAllowedHost(host) {
+  const list = getAllowedHosts();
+  userProfile.preferences.allowedHosts = list.filter((h) => h !== host);
+  localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile));
+  await syncProfileToServer();
 }
 
 export function setUserProfile(next) {

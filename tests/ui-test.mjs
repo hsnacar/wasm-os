@@ -62,7 +62,7 @@ async function run() {
   assert("API /api/term/exec", term.status === 200 && term.data.stdout.includes("Linux"));
 
   const mcp = await jsonReq("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
-  assert("API /mcp tools/list (8 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 8);
+  assert("API /mcp tools/list (16 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 16);
 
   const proxy22 = await fetch(`${BASE}/proxy/22/`);
   assert("Security: /proxy/22/ blocked", proxy22.status === 400);
@@ -211,6 +211,14 @@ async function run() {
 
   const mediaJs = moduleTexts[modulePaths.indexOf("/src/modules/media/media.js")];
   assert("UI Module Media: PDF.js viewer + page controls", mediaJs.includes("window.pdfjsLib") && mediaJs.includes("media-pdf-prev") && mediaJs.includes("media-pdf-next"));
+
+  const stateJs = moduleTexts[modulePaths.indexOf("/src/core/state.js")];
+  const accountsJs = moduleTexts[modulePaths.indexOf("/src/modules/accounts/accounts.js")];
+  assert("UI Module Backup: Export/Import + server sync", stateJs.includes("exportFullBackup") && stateJs.includes("importFullBackup") && stateJs.includes("syncStateFromServer") && accountsJs.includes("btn-export-backup") && accountsJs.includes("btn-import-backup"));
+  assert("UI Module Control Panel: 5-section sidebar + MCP tools", accountsJs.includes("switchCpSection") && accountsJs.includes("cp-pane-appearance") && accountsJs.includes("cp-pane-mcp") && accountsJs.includes("cp-pane-tools"));
+  assert("UI Module Browser Allowlist: Control panel pane & /proxy-ext routing", accountsJs.includes("cp-pane-browserPerms") && browserJs.includes("/proxy-ext?url="));
+  const proxyExtRes = await fetch(`${BASE}/proxy-ext?url=${encodeURIComponent("https://example.com")}`);
+  assert("Security /proxy-ext blocks unallowed external domain (403)", proxyExtRes.status === 403);
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

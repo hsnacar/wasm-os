@@ -4,7 +4,14 @@
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { t } from "../../core/i18n.js";
-import { escapeHtml, getActiveAccountId, runtime } from "../../core/state.js";
+import {
+  escapeHtml,
+  getActiveAccountId,
+  runtime,
+  getProjectsList,
+  setProjectsList,
+  saveProjects,
+} from "../../core/state.js";
 import { openWindow, closeWindow } from "../../core/windowManager.js";
 import { createFileManagerWindow } from "../files/files.js";
 import { navigateInternalBrowser } from "../browser/browser.js";
@@ -12,28 +19,10 @@ import { openLogSourceInViewer } from "../logs/logs.js";
 import { runTermCommand } from "../terminal/terminal.js";
 import { showContextMenu } from "../desktop/desktop.js";
 
-const PROJECTS_STORAGE_KEY = "wasmos_projects_v1";
-
 const SVG_PROJECT = `<svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="M9 14h6"/></svg>`;
 
-function loadProjects() {
-  try {
-    const raw = localStorage.getItem(PROJECTS_STORAGE_KEY);
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) return arr;
-    }
-  } catch {}
-  return [];
-}
-
-let projectsList = loadProjects();
 let activeProjectId = null;
 let editingProjectId = null;
-
-function saveProjects() {
-  localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projectsList));
-}
 
 export function initProjectsModule() {
   const toolbar = createToolbar({
@@ -41,12 +30,12 @@ export function initProjectsModule() {
       {
         items: [
           { type: "button", id: "btn-proj-edit", className: "btn btn-sm", text: "✏️ Düzenle", i18n: "editBtn", onClick: () => {
-            const proj = projectsList.find((p) => p.id === activeProjectId);
+            const proj = getProjectsList().find((p) => p.id === activeProjectId);
             if (proj) openProjectModal(proj);
           }},
           { type: "button", id: "btn-proj-delete", className: "btn btn-sm btn-danger", text: "🗑 Sil", i18n: "deleteBtn", onClick: () => {
             if (!activeProjectId) return;
-            projectsList = projectsList.filter((p) => p.id !== activeProjectId);
+            setProjectsList(getProjectsList().filter((p) => p.id !== activeProjectId));
             saveProjects();
             activeProjectId = null;
             closeWindow("win-project");
@@ -95,22 +84,22 @@ export function initProjectsModule() {
   });
 
   document.getElementById("btn-proj-open-folder").onclick = () => {
-    const proj = projectsList.find((p) => p.id === activeProjectId);
+    const proj = getProjectsList().find((p) => p.id === activeProjectId);
     if (proj?.path) createFileManagerWindow(proj.path);
   };
   document.getElementById("btn-proj-open-term").onclick = () => {
-    const proj = projectsList.find((p) => p.id === activeProjectId);
+    const proj = getProjectsList().find((p) => p.id === activeProjectId);
     if (!proj?.path) return;
     openWindow("win-terminal");
     runTermCommand(`cd "${proj.path.replace(/"/g, '\\"')}"`);
   };
   document.getElementById("btn-proj-open-browser").onclick = () => {
-    const proj = projectsList.find((p) => p.id === activeProjectId);
+    const proj = getProjectsList().find((p) => p.id === activeProjectId);
     if (!proj?.url) return;
     openProjectUrl(proj);
   };
   document.getElementById("btn-proj-open-log").onclick = () => {
-    const proj = projectsList.find((p) => p.id === activeProjectId);
+    const proj = getProjectsList().find((p) => p.id === activeProjectId);
     if (proj?.logPath) openLogSourceInViewer(proj.logPath);
   };
 
@@ -149,7 +138,7 @@ export function renderDesktopProjects() {
   const container = document.getElementById("desktop-projects-list");
   if (!container) return;
   const accId = getActiveAccountId();
-  const scoped = projectsList.filter((p) => (p.accountId || "acc-local") === accId);
+  const scoped = getProjectsList().filter((p) => (p.accountId || "acc-local") === accId);
 
   container.innerHTML = "";
   for (const proj of scoped) {
@@ -185,7 +174,7 @@ export function renderDesktopProjects() {
           label: `🗑 ${t("deleteBtn")}`,
           danger: true,
           action: () => {
-            projectsList = projectsList.filter((p) => p.id !== proj.id);
+            setProjectsList(getProjectsList().filter((p) => p.id !== proj.id));
             saveProjects();
             if (activeProjectId === proj.id) closeWindow("win-project");
             renderDesktopProjects();
@@ -241,14 +230,15 @@ function submitProjectModal() {
     return;
   }
 
+  const list = getProjectsList();
   if (editingProjectId) {
-    const idx = projectsList.findIndex((p) => p.id === editingProjectId);
+    const idx = list.findIndex((p) => p.id === editingProjectId);
     if (idx !== -1) {
-      projectsList[idx] = { ...projectsList[idx], name, path, url, logPath, note };
-      if (activeProjectId === editingProjectId) openProjectWindow(projectsList[idx]);
+      list[idx] = { ...list[idx], name, path, url, logPath, note };
+      if (activeProjectId === editingProjectId) openProjectWindow(list[idx]);
     }
   } else {
-    projectsList.push({
+    list.push({
       id: `proj-${Date.now()}`,
       accountId: getActiveAccountId(),
       name,
