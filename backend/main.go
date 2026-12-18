@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -339,6 +340,13 @@ func handleLogTail(w http.ResponseWriter, r *http.Request) {
 	clean := filepath.Clean(source)
 	f, err := os.Open(clean)
 	if err != nil {
+		if os.IsPermission(err) && os.Geteuid() != 0 {
+			out, serr := runPrivileged(4*time.Second, "tail", "-n", strconv.Itoa(linesCount), clean)
+			if serr == nil {
+				writeJSON(w, http.StatusOK, map[string]any{"source": source, "content": out})
+				return
+			}
+		}
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -415,6 +423,34 @@ func handleList(w http.ResponseWriter, r *http.Request) {
 
 	entries, err := os.ReadDir(target)
 	if err != nil {
+		if os.IsPermission(err) && os.Geteuid() != 0 {
+			py := `import os,stat,pwd,json,sys
+p=sys.argv[1]; r=sys.argv[2]
+out=[]
+for n in os.listdir(p):
+ fp=os.path.join(p,n)
+ try: st=os.lstat(fp)
+ except: continue
+ isdir=stat.S_ISDIR(st.st_mode)
+ perm=stat.S_IMODE(st.st_mode)
+ try: owner=pwd.getpwuid(st.st_uid).pw_name
+ except: owner=str(st.st_uid)
+ rp=os.path.relpath(fp,r).replace(os.sep,"/")
+ rp="/" if rp=="." else "/"+rp
+ out.append({"name":n,"path":rp,"isDir":isdir,"size":0 if isdir else st.st_size,"modeOctal":f"{perm:04o}","modeInt":perm,"permString":stat.filemode(st.st_mode),"owner":owner,"modTime":int(st.st_mtime)})
+print(json.dumps(out))`
+			out, serr := runPrivileged(5*time.Second, "python3", "-c", py, target, workspaceRoot)
+			if serr == nil {
+				var list []FileEntry
+				if jerr := json.Unmarshal([]byte(out), &list); jerr == nil {
+					writeJSON(w, http.StatusOK, map[string]any{
+						"path":    filepath.ToSlash(filepath.Clean("/" + rel)),
+						"entries": list,
+					})
+					return
+				}
+			}
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -595,6 +631,16 @@ func handleTouch(w http.ResponseWriter, r *http.Request) {
 		mode = info.Mode().Perm()
 	}
 	if err := os.WriteFile(target, []byte(req.Content), mode); err != nil {
+		if os.IsPermission(err) && os.Geteuid() != 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sudo", "-n", "tee", target)
+			cmd.Stdin = strings.NewReader(req.Content)
+			if serr := cmd.Run(); serr == nil {
+				writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+				return
+			}
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -630,6 +676,15 @@ func handleRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.Rename(src, dst); err != nil {
+		if os.IsPermission(err) && os.Geteuid() != 0 {
+			if out, serr := runPrivileged(5*time.Second, "mv", src, dst); serr == nil {
+				writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+				return
+			} else {
+				writeErr(w, http.StatusInternalServerError, out)
+				return
+			}
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -659,6 +714,15 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.RemoveAll(target); err != nil {
+		if os.IsPermission(err) && os.Geteuid() != 0 {
+			if out, serr := runPrivileged(5*time.Second, "rm", "-rf", target); serr == nil {
+				writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+				return
+			} else {
+				writeErr(w, http.StatusInternalServerError, out)
+				return
+			}
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -933,6 +997,19 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := os.Open(target)
 	if err != nil {
+		if os.IsPermission(err) && os.Geteuid() != 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sudo", "-n", "cat", target)
+			data, serr := cmd.Output()
+			if serr == nil {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-File-Mode", fmt.Sprintf("%04o", info.Mode().Perm()))
+				w.Header().Set("X-File-Size", strconv.Itoa(len(data)))
+				http.ServeContent(w, r, info.Name(), info.ModTime(), bytes.NewReader(data))
+				return
+			}
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1117,11 +1194,14 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 		origDirector(req)
 		req.URL.Path = subPath
 		req.Host = targetURL.Host
+		req.Header.Del("Accept-Encoding")
 	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
-		// Prevent external redirects escaping localhost
+		// Rewrite redirects to stay inside /proxy/<port>/
 		if loc := resp.Header.Get("Location"); loc != "" {
-			if u, err := url.Parse(loc); err == nil && u.IsAbs() {
+			if strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "//") {
+				resp.Header.Set("Location", fmt.Sprintf("/proxy/%d%s", port, loc))
+			} else if u, err := url.Parse(loc); err == nil && u.IsAbs() {
 				host := u.Hostname()
 				if host != "127.0.0.1" && host != "localhost" {
 					return fmt.Errorf("blocked external redirect to %s", host)
@@ -1133,9 +1213,36 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		// Restrict proxied content from loading external resources or escaping frame
-		resp.Header.Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self'; frame-ancestors 'self';")
+		// Allow local WasmOS origins (e.g. localhost:8080 framing localhost:9090/proxy/3040)
+		resp.Header.Del("X-Frame-Options")
+		resp.Header.Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'self' http://localhost:* http://127.0.0.1:*;")
 		resp.Header.Set("X-Content-Type-Options", "nosniff")
+
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if strings.Contains(ct, "text/html") && resp.Body != nil {
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+			_ = resp.Body.Close()
+			if rerr == nil {
+				prefix := fmt.Sprintf("/proxy/%d", port)
+				html := string(raw)
+				// Rewrite root-relative src="/...", href="/...", action="/..." (skip //)
+				for _, attr := range []string{`src="/`, `href="/`, `action="/`} {
+					ch := attr[:len(attr)-1] // e.g. src="
+					html = strings.ReplaceAll(html, attr, ch+prefix+"/")
+					html = strings.ReplaceAll(html, ch+prefix+"//", ch+"//")
+					html = strings.ReplaceAll(html, ch+prefix+prefix+"/", ch+prefix+"/")
+				}
+				shim := fmt.Sprintf(`<base href="%s/"><script>(function(){var p="%s";var of=window.fetch;if(of){window.fetch=function(u,o){if(typeof u==="string"&&u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith(p+"/")){u=p+u;}return of.call(this,u,o);};}var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){if(typeof u==="string"&&u.startsWith("/")&&!u.startsWith("//")&&!u.startsWith(p+"/")){arguments[1]=p+u;}return ox.apply(this,arguments);};})();</script>`, prefix, prefix)
+				if idx := strings.Index(strings.ToLower(html), "<head>"); idx != -1 {
+					html = html[:idx+6] + shim + html[idx+6:]
+				} else {
+					html = shim + html
+				}
+				resp.Body = io.NopCloser(strings.NewReader(html))
+				resp.ContentLength = int64(len(html))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(html)))
+			}
+		}
 		return nil
 	}
 	proxy.ErrorHandler = func(pw http.ResponseWriter, pr *http.Request, perr error) {
@@ -1290,16 +1397,31 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	shell := "/bin/zsh"
+	ps1 := "%~ ➜ "
 	if _, err := os.Stat(shell); err != nil {
-		shell = "/bin/sh"
+		if _, berr := os.Stat("/bin/bash"); berr == nil {
+			shell = "/bin/bash"
+			ps1 = `\[\e[36m\]\w\[\e[0m\] \[\e[32m\]➜\[\e[0m\] `
+		} else {
+			shell = "/bin/sh"
+			ps1 = "$ "
+		}
+	}
+	homeDir := "/root"
+	if os.Geteuid() != 0 {
+		if u, uerr := user.Current(); uerr == nil && u.HomeDir != "" {
+			homeDir = u.HomeDir
+		} else if h := os.Getenv("HOME"); h != "" {
+			homeDir = h
+		}
 	}
 	cmd := exec.Command(shell)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"TERM=xterm-256color",
-		"HOME=/root",
+		"HOME="+homeDir,
 		"PROMPT=%F{cyan}%~%f %F{green}➜%f ",
-		"PS1=%~ ➜ ",
+		"PS1="+ps1,
 	)
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
@@ -1965,6 +2087,116 @@ func isNginxConfPath(p string) (string, bool) {
 	return clean, true
 }
 
+func checkUpstreamUp(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := u.Host
+	if !strings.Contains(host, ":") {
+		if u.Scheme == "https" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	conn, err := net.DialTimeout("tcp", host, 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func parseNginxRoutes(siteName, sitePath string, enabled bool) []map[string]any {
+	data, err := os.ReadFile(sitePath)
+	if err != nil {
+		return nil
+	}
+	type srvBlock struct {
+		domains   []string
+		listens   []string
+		upstreams []string
+		roots     []string
+	}
+	var blocks []srvBlock
+	cur := srvBlock{}
+	inServer := false
+	depth := 0
+
+	addUnique := func(slice []string, v string) []string {
+		for _, s := range slice {
+			if s == v {
+				return slice
+			}
+		}
+		return append(slice, v)
+	}
+
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		if idx := strings.Index(rawLine, "#"); idx != -1 {
+			rawLine = rawLine[:idx]
+		}
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if !inServer && strings.HasPrefix(line, "server") && strings.Contains(line, "{") {
+			inServer = true
+			depth = strings.Count(line, "{") - strings.Count(line, "}")
+			cur = srvBlock{}
+			continue
+		}
+		if inServer {
+			depth += strings.Count(line, "{") - strings.Count(line, "}")
+			clean := strings.TrimSuffix(line, ";")
+			fields := strings.Fields(clean)
+			if len(fields) >= 2 {
+				switch fields[0] {
+				case "server_name":
+					for _, d := range fields[1:] {
+						cur.domains = addUnique(cur.domains, strings.TrimSuffix(d, ";"))
+					}
+				case "listen":
+					cur.listens = addUnique(cur.listens, strings.Join(fields[1:], " "))
+				case "proxy_pass":
+					cur.upstreams = addUnique(cur.upstreams, strings.TrimSuffix(fields[1], ";"))
+				case "root":
+					cur.roots = addUnique(cur.roots, strings.TrimSuffix(fields[1], ";"))
+				}
+			}
+			if depth <= 0 {
+				inServer = false
+				if len(cur.domains) > 0 || len(cur.upstreams) > 0 || len(cur.roots) > 0 {
+					blocks = append(blocks, cur)
+				}
+			}
+		}
+	}
+
+	var out []map[string]any
+	for _, b := range blocks {
+		up := false
+		for _, u := range b.upstreams {
+			if checkUpstreamUp(u) {
+				up = true
+				break
+			}
+		}
+		out = append(out, map[string]any{
+			"site":      siteName,
+			"path":      sitePath,
+			"enabled":   enabled,
+			"domains":   b.domains,
+			"listens":   b.listens,
+			"upstreams": b.upstreams,
+			"roots":     b.roots,
+			"up":        up,
+		})
+	}
+	return out
+}
+
 func handleNginxStatus(w http.ResponseWriter, r *http.Request) {
 	nginxBin, err := exec.LookPath("nginx")
 	if err != nil {
@@ -2013,11 +2245,23 @@ func handleNginxStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	routes := []map[string]any{}
+	for _, s := range sites {
+		sName, _ := s["name"].(string)
+		sPath, _ := s["path"].(string)
+		sEnabled, _ := s["enabled"].(bool)
+		if sName == "nginx.conf" {
+			continue
+		}
+		routes = append(routes, parseNginxRoutes(sName, sPath, sEnabled)...)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"installed": true,
 		"active":    active,
 		"version":   verOut,
 		"sites":     sites,
+		"routes":    routes,
 	})
 }
 

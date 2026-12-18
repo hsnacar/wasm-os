@@ -185,7 +185,7 @@ async function run() {
   assert("Security: /api/ufw/rule rejects shell injection", ufwBad.status === 400);
 
   const ngxSt = await jsonReq("/api/nginx/status");
-  assert("API /api/nginx/status (installed + sites)", ngxSt.status === 200 && ngxSt.data.installed === true && Array.isArray(ngxSt.data.sites) && ngxSt.data.sites.length > 0);
+  assert("API /api/nginx/status (installed + sites + routes)", ngxSt.status === 200 && ngxSt.data.installed === true && Array.isArray(ngxSt.data.sites) && ngxSt.data.sites.length > 0 && Array.isArray(ngxSt.data.routes));
   const ngxSite = await jsonReq("/api/nginx/site?path=/etc/nginx/nginx.conf");
   assert("API /api/nginx/site reads nginx.conf", ngxSite.status === 200 && typeof ngxSite.data.content === "string" && ngxSite.data.content.length > 20);
   const ngxBad = await jsonReq("/api/nginx/site?path=/etc/passwd");

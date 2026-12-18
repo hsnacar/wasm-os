@@ -1,12 +1,16 @@
 // ============================================================
-// Module: Nginx Manager (Auto-detected on Host, Config & Logs)
+// Module: Nginx Manager (Domains/Ports, Config & Logs)
 // ============================================================
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { apiJson } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
+import { escapeHtml } from "../../core/state.js";
+import { openWindow } from "../../core/windowManager.js";
+import { navigateInternalBrowser } from "../browser/browser.js";
+import { createFileManagerWindow } from "../files/files.js";
 
-let currentNgxTab = "config";
+let currentNgxTab = "routes";
 let currentNgxSitePath = "";
 
 export function initNginxModule() {
@@ -16,7 +20,8 @@ export function initNginxModule() {
         id: "ngx-tabs",
         className: "view-tabs",
         items: [
-          { type: "button", className: "tab active", text: "Siteler / Config", i18n: "ngxTabConfig", dataset: { ngxtab: "config" } },
+          { type: "button", className: "tab active", text: "Domainler & Portlar", i18n: "ngxTabRoutes", dataset: { ngxtab: "routes" } },
+          { type: "button", className: "tab", text: "Siteler / Config", i18n: "ngxTabConfig", dataset: { ngxtab: "config" } },
           { type: "button", className: "tab", text: "Error Log", dataset: { ngxtab: "error" } },
           { type: "button", className: "tab", text: "Access Log", dataset: { ngxtab: "access" } },
         ],
@@ -33,7 +38,12 @@ export function initNginxModule() {
 
   const body = `
     <div class="monitor-body">
-      <div id="ngx-pane-config" class="mon-pane" style="flex:1;min-height:0;">
+      <div id="ngx-pane-routes" class="mon-pane" style="flex:1;min-height:0;gap:6px;">
+        <input id="ngx-routes-filter" class="fm-filter" type="text" style="width:100%;" placeholder="Domain, port veya site ara..." />
+        <div id="ngx-routes-list" style="overflow:auto;display:flex;flex-direction:column;gap:6px;flex:1;"></div>
+      </div>
+
+      <div id="ngx-pane-config" class="mon-pane" style="display:none;flex:1;min-height:0;">
         <div style="display:flex;gap:8px;align-items:center;">
           <select id="ngx-site-select" class="modal-input" style="flex:1;"></select>
           <button id="btn-ngx-save" class="btn btn-primary btn-sm" data-i18n="ngxSaveTestBtn">nginx -t & Kaydet</button>
@@ -56,27 +66,31 @@ export function initNginxModule() {
     id: "win-nginx",
     title: "Nginx Yönetimi",
     titleI18n: "nginxTitle",
-    geometry: { top: 68, left: 210, width: 700, height: 500 },
+    geometry: { top: 68, left: 210, width: 740, height: 510 },
     toolbar,
     body,
     onOpen: () => refreshNginxWindow(),
   });
 
   document.querySelectorAll("[data-ngxtab]").forEach((btn) => {
-    btn.onclick = () => {
-      currentNgxTab = btn.dataset.ngxtab;
-      document.querySelectorAll("[data-ngxtab]").forEach((b) => b.classList.toggle("active", b.dataset.ngxtab === currentNgxTab));
-      document.getElementById("ngx-pane-config").style.display = currentNgxTab === "config" ? "flex" : "none";
-      document.getElementById("ngx-pane-logs").style.display = currentNgxTab !== "config" ? "flex" : "none";
-      if (currentNgxTab !== "config") loadNginxLogs(currentNgxTab);
-    };
+    btn.onclick = () => switchNgxTab(btn.dataset.ngxtab);
   });
 
+  document.getElementById("ngx-routes-filter").oninput = () => renderNginxRoutes(lastRoutes);
   document.getElementById("ngx-site-select").onchange = (e) => loadNginxSite(e.target.value);
   document.getElementById("btn-ngx-save").onclick = saveNginxSite;
   document.getElementById("ngx-log-filter").oninput = () => loadNginxLogs(currentNgxTab);
 
   checkNginxAvailability();
+}
+
+function switchNgxTab(tab) {
+  currentNgxTab = tab;
+  document.querySelectorAll("[data-ngxtab]").forEach((b) => b.classList.toggle("active", b.dataset.ngxtab === tab));
+  document.getElementById("ngx-pane-routes").style.display = tab === "routes" ? "flex" : "none";
+  document.getElementById("ngx-pane-config").style.display = tab === "config" ? "flex" : "none";
+  document.getElementById("ngx-pane-logs").style.display = tab === "error" || tab === "access" ? "flex" : "none";
+  if (tab === "error" || tab === "access") loadNginxLogs(tab);
 }
 
 export async function checkNginxAvailability() {
@@ -95,6 +109,8 @@ export async function checkNginxAvailability() {
   }
 }
 
+let lastRoutes = [];
+
 export async function refreshNginxWindow() {
   const status = await checkNginxAvailability();
   const pill = document.getElementById("ngx-status-pill");
@@ -104,6 +120,9 @@ export async function refreshNginxWindow() {
   }
   pill.textContent = status.active ? "RUNNING" : "STOPPED";
   pill.style.color = status.active ? "#3fb950" : "#f85149";
+
+  lastRoutes = status.routes || [];
+  renderNginxRoutes(lastRoutes);
 
   const sel = document.getElementById("ngx-site-select");
   sel.innerHTML = "";
@@ -120,8 +139,90 @@ export async function refreshNginxWindow() {
     sel.value = target;
     await loadNginxSite(target);
   }
-  if (currentNgxTab !== "config") {
+  if (currentNgxTab === "error" || currentNgxTab === "access") {
     await loadNginxLogs(currentNgxTab);
+  }
+}
+
+function renderNginxRoutes(routes) {
+  const list = document.getElementById("ngx-routes-list");
+  if (!list) return;
+  const q = (document.getElementById("ngx-routes-filter")?.value || "").trim().toLowerCase();
+  const filtered = (routes || []).filter((r) => {
+    if (!q) return true;
+    const hay = `${r.site} ${(r.domains || []).join(" ")} ${(r.upstreams || []).join(" ")} ${(r.roots || []).join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  list.innerHTML = "";
+  if (filtered.length === 0) {
+    list.innerHTML = `<div class="empty">-</div>`;
+    return;
+  }
+
+  for (const r of filtered) {
+    const domains = (r.domains || []).length ? r.domains.join(", ") : r.site;
+    const listens = (r.listens || []).join(", ");
+    const upstreams = r.upstreams || [];
+    const roots = r.roots || [];
+
+    const row = document.createElement("div");
+    row.className = "acc-row";
+    row.style.alignItems = "flex-start";
+
+    const left = document.createElement("div");
+    left.style.flex = "1";
+    left.innerHTML = `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <span style="color:${r.enabled ? "#3fb950" : "var(--muted)"};">${r.enabled ? "●" : "○"}</span>
+        <span>${escapeHtml(domains)}</span>
+        ${listens ? `<span class="perm-badge">${escapeHtml(listens)}</span>` : ""}
+        ${upstreams.length ? `<span class="perm-badge" style="color:${r.up ? "#3fb950" : "#f85149"};">${r.up ? "UP" : "DOWN"}</span>` : ""}
+      </div>
+      <div class="acc-row-meta" style="margin-top:3px;">
+        ${escapeHtml(r.site)}${upstreams.length ? ` → <code>${escapeHtml(upstreams.join(", "))}</code>` : ""}${roots.length ? ` → <code>${escapeHtml(roots.join(", "))}</code>` : ""}
+      </div>
+    `;
+
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.gap = "5px";
+    actions.style.flexShrink = "0";
+
+    for (const u of upstreams) {
+      const m = u.match(/:(\d{1,5})/);
+      if (m) {
+        const openBr = document.createElement("button");
+        openBr.className = "btn btn-sm";
+        openBr.textContent = `🌐 :${m[1]}`;
+        openBr.onclick = () => {
+          openWindow("win-browser");
+          navigateInternalBrowser(`localhost:${m[1]}/`);
+        };
+        actions.appendChild(openBr);
+      }
+    }
+    if (roots.length) {
+      const openDir = document.createElement("button");
+      openDir.className = "btn btn-sm";
+      openDir.textContent = "📁";
+      openDir.title = roots[0];
+      openDir.onclick = () => createFileManagerWindow(roots[0]);
+      actions.appendChild(openDir);
+    }
+
+    const cfgBtn = document.createElement("button");
+    cfgBtn.className = "btn btn-sm";
+    cfgBtn.textContent = "Config";
+    cfgBtn.onclick = async () => {
+      document.getElementById("ngx-site-select").value = r.path;
+      await loadNginxSite(r.path);
+      switchNgxTab("config");
+    };
+    actions.appendChild(cfgBtn);
+
+    row.append(left, actions);
+    list.appendChild(row);
   }
 }
 

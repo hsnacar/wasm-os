@@ -35,6 +35,7 @@ export function initTerminalModule() {
       },
       {
         items: [
+          { type: "button", className: "term-chip", text: "sudo -i", dataset: { cmd: "sudo -i" } },
           { type: "button", className: "term-chip", text: "htop", dataset: { cmd: "htop" } },
           { type: "button", className: "term-chip", text: "ss -tulpn", dataset: { cmd: "ss -tulpn" } },
           { type: "button", className: "term-chip", text: "df -h", dataset: { cmd: "df -h" } },
