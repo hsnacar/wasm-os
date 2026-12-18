@@ -219,6 +219,12 @@ async function run() {
   assert("UI Module Browser Allowlist: Control panel pane & /proxy-ext routing", accountsJs.includes("cp-pane-browserPerms") && browserJs.includes("/proxy-ext?url="));
   const proxyExtRes = await fetch(`${BASE}/proxy-ext?url=${encodeURIComponent("https://example.com")}`);
   assert("Security /proxy-ext blocks unallowed external domain (403)", proxyExtRes.status === 403);
+  const dbJs = await (await fetch(`${BASE}/src/modules/database/database.js`)).text();
+  assert("UI Module Database: Tabulator + PostgreSQL/MongoDB/Redis/SQLite", dbJs.includes("win-database") && dbJs.includes("Tabulator") && dbJs.includes("mongodb") && dbJs.includes("postgres"));
+  const dbSql = await jsonReq("/api/db/query", { type: "sqlite", database: ":memory:", query: "SELECT 42 AS num, 'wasmos' AS app;" });
+  assert("API /api/db/query (SQLite in-memory)", dbSql.status === 200 && dbSql.data.rowCount === 1 && dbSql.data.rows?.[0]?.app === "wasmos");
+  const dbBad = await jsonReq("/api/db/test", { type: "unknown" });
+  assert("API /api/db/test rejects unsupported db type (400)", dbBad.status === 400);
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

@@ -20,6 +20,7 @@ import { initFirewallModule } from "./modules/firewall/firewall.js";
 import { initNginxModule } from "./modules/nginx/nginx.js";
 import { initAppsModule } from "./modules/apps/apps.js";
 import { initCleanerModule } from "./modules/cleaner/cleaner.js";
+import { initDatabaseModule } from "./modules/database/database.js";
 
 // Portable profile API (kept for export/import readiness)
 window.WasmOSProfile = {
@@ -51,6 +52,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initNginxModule();
   initAppsModule();
   initCleanerModule();
+  initDatabaseModule();
   initDesktopModule();
   initProjectsModule();
 
