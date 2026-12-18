@@ -20,17 +20,23 @@ import {
   removeAllowedHost,
 } from "../../core/state.js";
 import { hashPinWithWasm } from "../../core/wasm.js";
-import { openWindow } from "../../core/windowManager.js";
+import { openWindow, closeWindow } from "../../core/windowManager.js";
 import { loadSysInfo, loadLiveMetrics, loadDiagnostics } from "../monitor/monitor.js";
 import { loadListeningPorts, navigateInternalBrowser } from "../browser/browser.js";
+
+let editingAccountId = null;
 import { syncAccountTermCwd } from "../terminal/terminal.js";
 import { renderDesktopProjects } from "../projects/projects.js";
 import { checkNginxAvailability } from "../nginx/nginx.js";
+import { checkApacheAvailability } from "../apache/apache.js";
 import { refreshUfw } from "../firewall/firewall.js";
 import { refreshApps } from "../apps/apps.js";
 import { scanDiskCleaner } from "../cleaner/cleaner.js";
 
 let pendingSwitchAccount = null;
+let pendingDeployAccount = null;
+let pendingDeleteAccount = null;
+const accountWindowMemory = new Map(); // accountId -> string[] open window IDs
 
 export function initAccountsModule() {
   const body = `
@@ -50,7 +56,7 @@ export function initAccountsModule() {
             <div id="accounts-list" class="acc-list"></div>
           </div>
           <div class="monitor-card">
-            <h4 data-i18n="addAccountTitle">+ Yeni Hesap Ekle</h4>
+            <h4 id="acc-form-title" data-i18n="addAccountTitle">+ Yeni Hesap Ekle</h4>
             <div class="acc-form-grid">
               <div>
                 <label class="field-label" data-i18n="accNameLabel">Hesap Adı</label>
@@ -67,7 +73,7 @@ export function initAccountsModule() {
                 <label class="field-label" data-i18n="accPinLabel">PIN (4-6 hane, opsiyonel)</label>
                 <input id="acc-pin" class="modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="••••" />
               </div>
-              <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.4fr 1fr 0.7fr 0.7fr; gap: 8px;">
+              <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.5fr 1fr 0.7fr; gap: 8px;">
                 <div>
                   <label class="field-label" data-i18n="accHostLabel">VPS IP / Host</label>
                   <input id="acc-host" class="modal-input" type="text" placeholder="89.163.213.110" />
@@ -80,25 +86,12 @@ export function initAccountsModule() {
                   <label class="field-label" data-i18n="accSshPortLabel">SSH Port</label>
                   <input id="acc-ssh-port" class="modal-input" type="number" value="22" placeholder="22" />
                 </div>
-                <div>
-                  <label class="field-label" data-i18n="accTunnelPortLabel">Tünel Portu</label>
-                  <input id="acc-tunnel-port" class="modal-input" type="number" value="9091" placeholder="9091" />
-                </div>
-                <div style="grid-column: span 2;">
-                  <label class="field-label" data-i18n="accSshPassLabel">SSH Şifre (otomatik kurulum için)</label>
-                  <input id="acc-ssh-pass" class="modal-input" type="password" placeholder="••••••" />
-                </div>
-                <div style="grid-column: span 2;">
-                  <label class="field-label" data-i18n="accSshKeyLabel">SSH Private Key (opsiyonel)</label>
-                  <input id="acc-ssh-key" class="modal-input" type="text" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
-                </div>
               </div>
             </div>
             <p id="acc-form-error" class="warning"></p>
-            <p id="acc-form-status" class="subtitle-inline" style="margin:4px 0;min-height:14px;"></p>
             <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
               <button id="btn-add-account" class="btn btn-primary btn-sm" data-i18n="addAccountBtn">Hesap Ekle</button>
-              <button id="btn-deploy-account" class="btn btn-sm" style="display:none;" data-i18n="deployAccountBtn">🚀 Kur & Tüneli Başlat</button>
+              <button id="btn-cancel-edit-account" class="btn btn-sm" style="display:none;" data-i18n="cancel">İptal</button>
             </div>
           </div>
         </div>
@@ -250,82 +243,173 @@ export function initAccountsModule() {
   document.getElementById("acc-type").onchange = (e) => {
     const isRemote = e.target.value === "remote";
     document.getElementById("acc-vps-fields").style.display = isRemote ? "grid" : "none";
-    document.getElementById("btn-deploy-account").style.display = isRemote ? "inline-flex" : "none";
   };
 
-  document.getElementById("btn-deploy-account").onclick = async () => {
-    const name = document.getElementById("acc-name").value.trim();
-    const pin = document.getElementById("acc-pin").value.trim();
-    const host = document.getElementById("acc-host").value.trim();
-    const sshUser = document.getElementById("acc-ssh-user").value.trim() || "ubuntu";
-    const sshPort = Number(document.getElementById("acc-ssh-port").value) || 22;
-    const tunnelPort = Number(document.getElementById("acc-tunnel-port").value) || 9091;
-    const password = document.getElementById("acc-ssh-pass").value;
-    const privateKey = document.getElementById("acc-ssh-key").value.trim();
-    const errEl = document.getElementById("acc-form-error");
-    const stEl = document.getElementById("acc-form-status");
-    if (!name || !host || (!password && !privateKey)) {
-      errEl.textContent = t("deployMissingErr");
-      return;
-    }
-    errEl.textContent = "";
-    stEl.textContent = t("deployingMsg");
-    stEl.style.color = "#8b949e";
-    const deployBtn = document.getElementById("btn-deploy-account");
-    if (deployBtn) deployBtn.disabled = true;
-    try {
-      const res = await fetch("/api/vps/deploy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ host, sshPort, sshUser, password, privateKey, tunnelPort }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        errEl.textContent = data.error || "Deploy failed";
+  if (!document.getElementById("vps-deploy-modal")) {
+    const m = document.createElement("div");
+    m.id = "vps-deploy-modal";
+    m.className = "modal-overlay";
+    m.style.display = "none";
+    m.innerHTML = `
+      <div class="modal-card" style="max-width:440px;">
+        <h3 data-i18n="vpsDeployModalTitle">🚀 WasmOS Ajanı Kur & Bağlan</h3>
+        <p id="vps-deploy-desc" class="subtitle" style="margin:6px 0 10px;"></p>
+        <label class="field-label" data-i18n="accSshPassLabel">SSH Şifre (opsiyonel)</label>
+        <input id="vps-deploy-pass" class="modal-input" type="password" placeholder="••••••" />
+        <label class="field-label" style="margin-top:8px;" data-i18n="accSshKeyLabel">SSH Private Key (opsiyonel)</label>
+        <textarea id="vps-deploy-key" class="modal-input" rows="3" style="resize:vertical;font-family:monospace;font-size:11px;" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        <p class="subtitle-inline" style="margin:4px 0 8px;" data-i18n="vpsDeployKeyHint">Mac'inizdeki ~/.ssh/id_ed25519 anahtarı varsa ikisini de boş bırakabilirsiniz.</p>
+        <p id="vps-deploy-status" class="subtitle-inline" style="min-height:16px;margin-bottom:4px;"></p>
+        <p id="vps-deploy-error" class="warning"></p>
+        <div class="modal-actions">
+          <button id="vps-deploy-cancel" class="btn btn-sm" data-i18n="cancel">İptal</button>
+          <button id="vps-deploy-submit" class="btn btn-primary btn-sm" data-i18n="vpsDeployConfirmBtn">🚀 Kur & Bağlan</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(m);
+
+    document.getElementById("vps-deploy-cancel").onclick = () => {
+      pendingDeployAccount = null;
+      m.style.display = "none";
+    };
+
+    document.getElementById("vps-deploy-submit").onclick = async () => {
+      if (!pendingDeployAccount) return;
+      const acc = pendingDeployAccount;
+      const password = document.getElementById("vps-deploy-pass").value;
+      const privateKey = document.getElementById("vps-deploy-key").value.trim();
+      const stEl = document.getElementById("vps-deploy-status");
+      const errEl = document.getElementById("vps-deploy-error");
+      const btn = document.getElementById("vps-deploy-submit");
+      errEl.textContent = "";
+      stEl.textContent = t("deployingMsg");
+      stEl.style.color = "#8b949e";
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/vps/deploy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            host: acc.vpsHost,
+            sshPort: acc.sshPort || 22,
+            sshUser: acc.sshUser || "ubuntu",
+            tunnelPort: acc.tunnelPort || 9091,
+            password,
+            privateKey,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errEl.textContent = data.error || "Deploy failed";
+          stEl.textContent = "";
+          return;
+        }
+        acc.endpoint = data.proxyPath ? `${window.location.origin}${data.proxyPath}` : `http://localhost:${acc.tunnelPort || 9091}`;
+        saveAccounts();
+        stEl.textContent = `✓ ${data.remoteDir}`;
+        stEl.style.color = "#3fb950";
+        m.style.display = "none";
+        pendingDeployAccount = null;
+        await applyAccountSwitch(acc);
+      } catch (err) {
+        errEl.textContent = err.message || String(err);
         stEl.textContent = "";
-        return;
+      } finally {
+        btn.disabled = false;
       }
-      const list = getAccountsList();
-      const existing = list.find((a) => a.type === "remote" && Number(a.tunnelPort) === tunnelPort);
-      if (existing) {
-        Object.assign(existing, {
-          name,
-          vpsHost: host,
-          sshUser,
-          sshPort,
-          tunnelPort,
-          endpoint: `http://localhost:${tunnelPort}`,
-          pinHash: pin ? hashPinWithWasm(pin) : existing.pinHash,
-        });
-      } else {
-        list.push({
-          id: `acc-${Date.now()}`,
-          name,
-          type: "remote",
-          vpsHost: host,
-          sshUser,
-          sshPort,
-          tunnelPort,
-          endpoint: `http://localhost:${tunnelPort}`,
-          pinHash: pin ? hashPinWithWasm(pin) : "",
-        });
-      }
+    };
+  }
+
+  if (!document.getElementById("acc-delete-modal")) {
+    const dm = document.createElement("div");
+    dm.id = "acc-delete-modal";
+    dm.className = "modal-overlay";
+    dm.style.display = "none";
+    dm.innerHTML = `
+      <div class="modal-card" style="max-width:440px;">
+        <h3 data-i18n="accDelModalTitle">Hesabı Sil</h3>
+        <p id="acc-del-desc" class="subtitle" style="margin:6px 0 10px;"></p>
+        <p id="acc-del-status" class="subtitle-inline" style="min-height:14px;margin-bottom:4px;"></p>
+        <p id="acc-del-error" class="warning"></p>
+        <div class="modal-actions" style="flex-wrap:wrap;gap:6px;">
+          <button id="acc-del-cancel" class="btn btn-sm" data-i18n="cancel">İptal</button>
+          <button id="acc-del-local-only" class="btn btn-sm" data-i18n="accDelLocalOnlyBtn">Yalnızca Listeden Kaldır</button>
+          <button id="acc-del-with-remote" class="btn btn-sm btn-danger" data-i18n="accDelWithRemoteBtn">🗑 Sunucudan da Sil</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(dm);
+
+    const removeLocalAcc = (acc) => {
+      const next = getAccountsList().filter((a) => a.id !== acc.id);
+      setAccountsList(next);
+      if (getActiveAccountId() === acc.id && next[0]) setActiveAccountId(next[0].id);
       saveAccounts();
-      document.getElementById("acc-name").value = "";
-      document.getElementById("acc-host").value = "";
-      document.getElementById("acc-ssh-pass").value = "";
-      document.getElementById("acc-ssh-key").value = "";
-      document.getElementById("acc-pin").value = "";
-      stEl.textContent = `✓ ${data.remoteDir} (${data.endpoint})`;
-      stEl.style.color = "#3fb950";
       renderAccountUI();
-    } catch (err) {
-      errEl.textContent = err.message || String(err);
-      stEl.textContent = "";
-    } finally {
-      if (deployBtn) deployBtn.disabled = false;
-    }
+    };
+
+    document.getElementById("acc-del-cancel").onclick = () => {
+      pendingDeleteAccount = null;
+      dm.style.display = "none";
+    };
+    document.getElementById("acc-del-local-only").onclick = () => {
+      if (!pendingDeleteAccount) return;
+      const acc = pendingDeleteAccount;
+      pendingDeleteAccount = null;
+      dm.style.display = "none";
+      removeLocalAcc(acc);
+    };
+    document.getElementById("acc-del-with-remote").onclick = async () => {
+      if (!pendingDeleteAccount) return;
+      const acc = pendingDeleteAccount;
+      const st = document.getElementById("acc-del-status");
+      const errEl = document.getElementById("acc-del-error");
+      const btn = document.getElementById("acc-del-with-remote");
+      errEl.textContent = "";
+      st.textContent = t("loading");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/vps/uninstall", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            host: acc.vpsHost,
+            sshPort: acc.sshPort || 22,
+            sshUser: acc.sshUser || "ubuntu",
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errEl.textContent = data.error || "Uninstall failed";
+          st.textContent = "";
+          return;
+        }
+        pendingDeleteAccount = null;
+        dm.style.display = "none";
+        removeLocalAcc(acc);
+      } catch (err) {
+        errEl.textContent = err.message || String(err);
+        st.textContent = "";
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+
+  const resetAccountForm = () => {
+    editingAccountId = null;
+    document.getElementById("acc-name").value = "";
+    document.getElementById("acc-host").value = "";
+    document.getElementById("acc-pin").value = "";
+    document.getElementById("acc-form-error").textContent = "";
+    const titleEl = document.getElementById("acc-form-title");
+    if (titleEl) titleEl.textContent = t("addAccountTitle");
+    document.getElementById("btn-add-account").textContent = t("addAccountBtn");
+    document.getElementById("btn-cancel-edit-account").style.display = "none";
   };
+
+  document.getElementById("btn-cancel-edit-account").onclick = resetAccountForm;
 
   document.getElementById("btn-add-account").onclick = () => {
     const name = document.getElementById("acc-name").value.trim();
@@ -333,7 +417,7 @@ export function initAccountsModule() {
     const pin = document.getElementById("acc-pin").value.trim();
     const vpsHost = document.getElementById("acc-host").value.trim();
     const sshUser = document.getElementById("acc-ssh-user").value.trim() || "ubuntu";
-    const tunnelPort = Number(document.getElementById("acc-tunnel-port").value) || 9090;
+    const sshPort = Number(document.getElementById("acc-ssh-port").value) || 22;
     const errEl = document.getElementById("acc-form-error");
     if (!name || (type === "remote" && !vpsHost)) {
       errEl.textContent = t("enterNameErr");
@@ -341,20 +425,35 @@ export function initAccountsModule() {
     }
     errEl.textContent = "";
     const list = getAccountsList();
-    list.push({
-      id: `acc-${Date.now()}`,
-      name,
-      type,
-      vpsHost: type === "remote" ? vpsHost : "",
-      sshUser: type === "remote" ? sshUser : "",
-      tunnelPort: type === "remote" ? tunnelPort : 8080,
-      endpoint: type === "remote" ? `http://localhost:${tunnelPort}` : "",
-      pinHash: pin ? hashPinWithWasm(pin) : "",
-    });
+    const tunnelKey = `${sshUser}_${vpsHost}_${sshPort}`.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const remoteEndpoint = `${window.location.origin}/vps-tunnel/${tunnelKey}`;
+    if (editingAccountId) {
+      const target = list.find((a) => a.id === editingAccountId);
+      if (target) {
+        Object.assign(target, {
+          name,
+          type,
+          vpsHost: type === "remote" ? vpsHost : "",
+          sshUser: type === "remote" ? sshUser : "",
+          sshPort: type === "remote" ? sshPort : 22,
+          endpoint: type === "remote" ? remoteEndpoint : "",
+          pinHash: pin ? hashPinWithWasm(pin) : target.pinHash,
+        });
+      }
+    } else {
+      list.push({
+        id: `acc-${Date.now()}`,
+        name,
+        type,
+        vpsHost: type === "remote" ? vpsHost : "",
+        sshUser: type === "remote" ? sshUser : "",
+        sshPort: type === "remote" ? sshPort : 22,
+        endpoint: type === "remote" ? remoteEndpoint : "",
+        pinHash: pin ? hashPinWithWasm(pin) : "",
+      });
+    }
     saveAccounts();
-    document.getElementById("acc-name").value = "";
-    document.getElementById("acc-host").value = "";
-    document.getElementById("acc-pin").value = "";
+    resetAccountForm();
     renderAccountUI();
   };
 
@@ -446,7 +545,7 @@ export function renderAccountUI() {
     row.className = "acc-row";
     const metaText =
       acc.type === "remote" && acc.vpsHost
-        ? `${escapeHtml(acc.sshUser || "ubuntu")}@${escapeHtml(acc.vpsHost)} • :${acc.tunnelPort || 9090}`
+        ? `${escapeHtml(acc.sshUser || "ubuntu")}@${escapeHtml(acc.vpsHost)}:${acc.sshPort || 22}`
         : `${acc.type} • ${escapeHtml(acc.endpoint || window.location.origin)}`;
     const sshCmd =
       acc.type === "remote" && acc.vpsHost
@@ -459,6 +558,7 @@ export function renderAccountUI() {
       </div>
       <div style="display:flex;gap:6px;">
         ${sshCmd ? `<button class="btn btn-sm acc-ssh-copy" title="${escapeHtml(sshCmd)}">SSH</button>` : ""}
+        <button class="btn btn-sm acc-edit-btn">${t("editBtn")}</button>
         ${isCur ? `<span class="perm-badge" style="color:#3fb950;">${t("activeTag")}</span>` : `<button class="btn btn-sm acc-sw-btn">${t("switchBtn")}</button>`}
         ${accountsList.length > 1 ? `<button class="btn btn-sm btn-danger acc-del-btn">${t("deleteBtn")}</button>` : ""}
       </div>
@@ -468,8 +568,35 @@ export function renderAccountUI() {
       e.target.textContent = "✓";
       setTimeout(() => { e.target.textContent = "SSH"; }, 1400);
     });
+    row.querySelector(".acc-edit-btn")?.addEventListener("click", () => {
+      editingAccountId = acc.id;
+      document.getElementById("acc-name").value = acc.name || "";
+      document.getElementById("acc-type").value = acc.type || "local";
+      const isRemote = acc.type === "remote";
+      document.getElementById("acc-vps-fields").style.display = isRemote ? "grid" : "none";
+      if (isRemote) {
+        document.getElementById("acc-host").value = acc.vpsHost || "";
+        document.getElementById("acc-ssh-user").value = acc.sshUser || "ubuntu";
+        document.getElementById("acc-ssh-port").value = acc.sshPort || 22;
+      }
+      document.getElementById("acc-pin").value = "";
+      const titleEl = document.getElementById("acc-form-title");
+      if (titleEl) titleEl.textContent = t("editAccountTitle");
+      document.getElementById("btn-add-account").textContent = t("saveBtn");
+      document.getElementById("btn-cancel-edit-account").style.display = "inline-flex";
+    });
     row.querySelector(".acc-sw-btn")?.addEventListener("click", () => requestSwitchAccount(acc));
     row.querySelector(".acc-del-btn")?.addEventListener("click", () => {
+      if (acc.type === "remote" && acc.vpsHost) {
+        pendingDeleteAccount = acc;
+        const dm = document.getElementById("acc-delete-modal");
+        document.getElementById("acc-del-desc").textContent =
+          `"${acc.name}" (${acc.sshUser || "ubuntu"}@${acc.vpsHost}) hesabını silerken sunucudaki WasmOS ajanını da kaldırmak ister misiniz?`;
+        document.getElementById("acc-del-status").textContent = "";
+        document.getElementById("acc-del-error").textContent = "";
+        dm.style.display = "flex";
+        return;
+      }
       const next = getAccountsList().filter((a) => a.id !== acc.id);
       setAccountsList(next);
       if (getActiveAccountId() === acc.id) setActiveAccountId(next[0].id);
@@ -494,22 +621,69 @@ function requestSwitchAccount(acc) {
   applyAccountSwitch(acc);
 }
 
+function openVpsDeployModal(acc) {
+  pendingDeployAccount = acc;
+  const m = document.getElementById("vps-deploy-modal");
+  if (!m) return;
+  document.getElementById("vps-deploy-desc").textContent =
+    `"${acc.name}" (${acc.sshUser || "ubuntu"}@${acc.vpsHost}:${acc.sshPort || 22}) sunucusunda WasmOS ajanı kurulu değil veya bağlanılamadı. Şimdi kurup bağlanalım mı?`;
+  document.getElementById("vps-deploy-pass").value = "";
+  document.getElementById("vps-deploy-key").value = "";
+  document.getElementById("vps-deploy-status").textContent = "";
+  document.getElementById("vps-deploy-error").textContent = "";
+  m.style.display = "flex";
+}
+
 async function applyAccountSwitch(acc) {
+  const prevId = getActiveAccountId();
+  if (prevId && prevId !== acc.id) {
+    const openIds = Array.from(document.querySelectorAll(".os-window"))
+      .filter((w) => w.style.display !== "none" && w.id !== "win-accounts")
+      .map((w) => w.id);
+    accountWindowMemory.set(prevId, openIds);
+    openIds.forEach((id) => closeWindow(id));
+  }
   setActiveAccountId(acc.id);
   saveAccounts();
   renderAccountUI();
   const topUser = document.getElementById("topbar-user");
   if (topUser) topUser.textContent = `${acc.name} (...)`;
-  const online = await loadSysInfo();
-  if (!online && acc.type === "remote") {
-    const sshCmd = `ssh -N -L ${acc.tunnelPort || 9090}:127.0.0.1:18080 ${acc.sshUser || "ubuntu"}@${acc.vpsHost || ""}`;
-    alert(`"${acc.name}" bağlantısı kurulamadı (localhost:${acc.tunnelPort || 9090}).\n\nSSH tünelini açın:\n${sshCmd}`);
+  let online = await loadSysInfo();
+  if (!online && acc.type === "remote" && acc.vpsHost) {
+    try {
+      const cres = await fetch("/api/vps/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          host: acc.vpsHost,
+          sshPort: acc.sshPort || 22,
+          sshUser: acc.sshUser || "ubuntu",
+          tunnelPort: acc.tunnelPort || 9090,
+        }),
+      });
+      if (cres.ok) {
+        const cdata = await cres.json().catch(() => ({}));
+        if (cdata.proxyPath) {
+          acc.endpoint = `${window.location.origin}${cdata.proxyPath}`;
+          saveAccounts();
+        }
+        online = await loadSysInfo();
+      }
+    } catch {}
+  }
+  if (!online && acc.type === "remote" && acc.vpsHost) {
+    openVpsDeployModal(acc);
   }
   await loadLiveMetrics();
   await loadListeningPorts();
   syncAccountTermCwd();
   renderDesktopProjects();
-  checkNginxAvailability();
+  await checkNginxAvailability();
+  await checkApacheAvailability();
+  const savedWins = accountWindowMemory.get(acc.id) || [];
+  savedWins.forEach((id) => openWindow(id));
+  await checkNginxAvailability();
+  await checkApacheAvailability();
   if (document.getElementById("win-ufw")?.style.display !== "none") refreshUfw();
   if (document.getElementById("win-apps")?.style.display !== "none") refreshApps();
   if (document.getElementById("win-cleaner")?.style.display !== "none") scanDiskCleaner();

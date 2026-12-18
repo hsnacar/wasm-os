@@ -100,9 +100,11 @@ async function run() {
     "/src/components/OsWindow.js",
     "/src/components/Toolbar.js",
     "/src/modules/accounts/accounts.js",
+    "/src/modules/apache/apache.js",
     "/src/modules/apps/apps.js",
     "/src/modules/browser/browser.js",
     "/src/modules/cleaner/cleaner.js",
+    "/src/modules/database/database.js",
     "/src/modules/desktop/desktop.js",
     "/src/modules/files/files.js",
     "/src/modules/firewall/firewall.js",
@@ -126,6 +128,7 @@ async function run() {
   const htmlIds = new Set([
     ...[...domCorpus.matchAll(/id="([^"]+)"/g)].map((m) => m[1]),
     ...[...allJs.matchAll(/(?:id|titleId):\s*"([^"]+)"/g)].map((m) => m[1]),
+    ...[...allJs.matchAll(/\.id\s*=\s*"([^"]+)"/g)].map((m) => m[1]),
   ]);
   const missingIds = [...new Set([...allJs.matchAll(/getElementById\("([^"]+)"\)/g)].map((m) => m[1]))].filter((id) => !htmlIds.has(id));
   assert("UI Audit: Zero missing DOM IDs", missingIds.length === 0, JSON.stringify(missingIds));
@@ -225,6 +228,23 @@ async function run() {
   assert("API /api/db/query (SQLite in-memory)", dbSql.status === 200 && dbSql.data.rowCount === 1 && dbSql.data.rows?.[0]?.app === "wasmos");
   const dbBad = await jsonReq("/api/db/test", { type: "unknown" });
   assert("API /api/db/test rejects unsupported db type (400)", dbBad.status === 400);
+
+  // 9. Apache2 Manager, Zero-Port SSH Proxy, Profile Isolation & Guided Account Flows
+  const apSt = await jsonReq("/api/apache/status");
+  assert("API /api/apache/status responds with installed boolean", apSt.status === 200 && typeof apSt.data.installed === "boolean");
+  const apSec = await jsonReq("/api/apache/site?path=/etc/passwd");
+  assert("Security: /api/apache/site blocks /etc/passwd (403)", apSec.status === 403);
+  const apacheJs = await (await fetch(`${BASE}/src/modules/apache/apache.js`)).text();
+  const nginxJs = await (await fetch(`${BASE}/src/modules/nginx/nginx.js`)).text();
+  assert("UI Module Apache2 & Nginx auto-close", apacheJs.includes("win-apache") && apacheJs.includes("closeWindow") && nginxJs.includes("closeWindow"));
+  assert("UI Account Flows: Guided deploy/delete modals, window memory, zero tunnelPort", accountsJs.includes("vps-deploy-modal") && accountsJs.includes("acc-delete-modal") && accountsJs.includes("accountWindowMemory") && !accountsJs.includes("acc-tunnel-port"));
+  assert("Security Profile Isolation: remote sync excludes accounts/projects", stateJs.includes('acc?.type === "remote"') && stateJs.includes("preferences: userProfile.preferences"));
+  const uninstSafe = await jsonReq("/api/vps/uninstall", { host: "127.0.0.1", sshUser: "ubuntu", remoteDir: "/" });
+  assert("Security: /api/vps/uninstall rejects unsafe remoteDir (400)", uninstSafe.status === 400);
+  const tunList = await jsonReq("/api/vps/tunnels");
+  assert("API /api/vps/tunnels returns tunnels array", tunList.status === 200 && Array.isArray(tunList.data.tunnels));
+  const tunProxy = await fetch(`${BASE}/vps-tunnel/nonexistent_host/api/sysinfo`);
+  assert("API /vps-tunnel/ returns 502 when tunnel inactive", tunProxy.status === 502);
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

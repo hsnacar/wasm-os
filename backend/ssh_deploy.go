@@ -4,13 +4,17 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -19,19 +23,19 @@ import (
 )
 
 type vpsTunnel struct {
-	Port      int       `json:"tunnelPort"`
+	Key       string    `json:"key"`
 	Host      string    `json:"host"`
 	SSHPort   int       `json:"sshPort"`
 	SSHUser   string    `json:"sshUser"`
 	RemoteDir string    `json:"remoteDir"`
 	StartedAt time.Time `json:"startedAt"`
-	listener  net.Listener
 	client    *ssh.Client
+	proxy     *httputil.ReverseProxy
 }
 
 var (
 	tunnelsMu sync.Mutex
-	tunnels   = map[int]*vpsTunnel{}
+	tunnels   = map[string]*vpsTunnel{}
 )
 
 type vpsDeployReq struct {
@@ -61,6 +65,18 @@ func dialSSH(req vpsDeployReq) (*ssh.Client, error) {
 	}
 	if req.Password != "" {
 		auths = append(auths, ssh.Password(req.Password))
+	}
+	if len(auths) == 0 {
+		// Fallback to local user's default SSH keys (~/.ssh/id_ed25519, id_rsa)
+		if home, err := os.UserHomeDir(); err == nil {
+			for _, name := range []string{"id_ed25519", "id_rsa"} {
+				if keyBytes, kerr := os.ReadFile(filepath.Join(home, ".ssh", name)); kerr == nil {
+					if signer, serr := ssh.ParsePrivateKey(keyBytes); serr == nil {
+						auths = append(auths, ssh.PublicKeys(signer))
+					}
+				}
+			}
+		}
 	}
 	if len(auths) == 0 {
 		return nil, fmt.Errorf("SSH password or private key is required")
@@ -138,71 +154,105 @@ func packWebTarGz(rootDir string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func closeTunnelLocked(port int) {
-	if t, ok := tunnels[port]; ok {
-		if t.listener != nil {
-			_ = t.listener.Close()
+func makeTunnelKey(req vpsDeployReq) string {
+	user := strings.TrimSpace(req.SSHUser)
+	if user == "" {
+		user = "ubuntu"
+	}
+	port := req.SSHPort
+	if port <= 0 {
+		port = 22
+	}
+	raw := fmt.Sprintf("%s_%s_%d", user, strings.TrimSpace(req.Host), port)
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			return r
 		}
+		return '_'
+	}, raw)
+}
+
+func closeTunnelLocked(key string) {
+	if t, ok := tunnels[key]; ok {
 		if t.client != nil {
 			_ = t.client.Close()
 		}
-		delete(tunnels, port)
+		delete(tunnels, key)
 	}
 }
 
-func startSSHTunnel(port int, req vpsDeployReq, remoteDir string, client *ssh.Client) error {
-	tunnelsMu.Lock()
-	closeTunnelLocked(port)
-	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
-	if err != nil {
-		tunnelsMu.Unlock()
-		return err
+func registerSSHTunnel(req vpsDeployReq, remoteDir string, client *ssh.Client) string {
+	key := makeTunnelKey(req)
+	target, _ := url.Parse("http://127.0.0.1:18080")
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return client.Dial("tcp", "127.0.0.1:18080")
+		},
 	}
+
+	tunnelsMu.Lock()
+	closeTunnelLocked(key)
 	t := &vpsTunnel{
-		Port:      port,
+		Key:       key,
 		Host:      req.Host,
 		SSHPort:   req.SSHPort,
 		SSHUser:   req.SSHUser,
 		RemoteDir: remoteDir,
 		StartedAt: time.Now(),
-		listener:  ln,
 		client:    client,
+		proxy:     proxy,
 	}
-	tunnels[port] = t
+	tunnels[key] = t
 	tunnelsMu.Unlock()
 
-	// Automatically close listener & clean up map if the underlying SSH session drops
+	// Automatically send SSH keepalives every 25s and clean up if SSH session drops
 	go func() {
-		_ = client.Wait()
-		tunnelsMu.Lock()
-		if cur, ok := tunnels[port]; ok && cur == t {
-			closeTunnelLocked(port)
-		}
-		tunnelsMu.Unlock()
-	}()
-
-	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		done := make(chan struct{})
+		go func() {
+			_ = client.Wait()
+			close(done)
+		}()
 		for {
-			localConn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(lc net.Conn) {
-				defer lc.Close()
-				remoteConn, err := client.Dial("tcp", "127.0.0.1:18080")
-				if err != nil {
-					return
+			select {
+			case <-done:
+				tunnelsMu.Lock()
+				if cur, ok := tunnels[key]; ok && cur == t {
+					closeTunnelLocked(key)
 				}
-				defer remoteConn.Close()
-				var wg sync.WaitGroup
-				wg.Add(2)
-				go func() { defer wg.Done(); _, _ = io.Copy(remoteConn, lc) }()
-				go func() { defer wg.Done(); _, _ = io.Copy(lc, remoteConn) }()
-				wg.Wait()
-			}(localConn)
+				tunnelsMu.Unlock()
+				return
+			case <-ticker.C:
+				_, _, _ = client.SendRequest("keepalive@openssh.com", true, nil)
+			}
 		}
 	}()
-	return nil
+	return key
+}
+
+func findLinuxServerBinary() (string, error) {
+	if p := strings.TrimSpace(os.Getenv("WASMOS_LINUX_BIN")); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	exePath, err := os.Executable()
+	if err == nil {
+		if goruntime.GOOS == "linux" {
+			return exePath, nil
+		}
+		cand := filepath.Join(filepath.Dir(exePath), "server-linux")
+		if _, serr := os.Stat(cand); serr == nil {
+			return cand, nil
+		}
+	}
+	cand2 := filepath.Join(filepath.Dir(webRoot), "backend", "server-linux")
+	if _, serr := os.Stat(cand2); serr == nil {
+		return cand2, nil
+	}
+	return "", fmt.Errorf("linux server binary (server-linux) not found")
 }
 
 func handleVPSDeploy(w http.ResponseWriter, r *http.Request) {
@@ -250,11 +300,11 @@ func handleVPSDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Upload server binary
-	exePath, err := os.Executable()
+	// 2. Upload Linux server binary
+	exePath, err := findLinuxServerBinary()
 	if err != nil {
 		_ = client.Close()
-		writeErr(w, http.StatusInternalServerError, "cannot locate server binary: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	binFile, err := os.Open(exePath)
@@ -286,14 +336,28 @@ func handleVPSDeploy(w http.ResponseWriter, r *http.Request) {
 
 	// 4. Restart remote server on 127.0.0.1:18080 (use [s]erver so pgrep never matches sh -c itself)
 	startCmd := fmt.Sprintf(
-		`for p in $(pgrep -f %q 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; sleep 1; mv %q/server.new %q/server && cd %q && WORKSPACE_DIR=/ WEB_DIR=%q/web BIND_ADDR=127.0.0.1:18080 PROFILE_FILE=%q/profile.json nohup %q/server > %q/wasmos.log 2>&1 < /dev/null &`,
+		`for p in $(pgrep -f %q 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; sleep 1; mv %q/server.new %q/server && cd %q && (WORKSPACE_DIR=/ WEB_DIR=%q/web BIND_ADDR=127.0.0.1:18080 PROFILE_FILE=%q/profile.json setsid %q/server > %q/wasmos.log 2>&1 < /dev/null &)`,
 		remoteDir+"/[s]erver", remoteDir, remoteDir, remoteDir, remoteDir, remoteDir, remoteDir, remoteDir,
 	)
-	if out, err := runSSHCommand(client, startCmd, nil); err != nil {
+	sess, err := client.NewSession()
+	if err != nil {
 		_ = client.Close()
-		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("remote start failed: %v (%s)", err, out))
+		writeErr(w, http.StatusInternalServerError, "ssh session failed: "+err.Error())
 		return
 	}
+	if err := sess.Start(startCmd); err != nil {
+		_ = sess.Close()
+		_ = client.Close()
+		writeErr(w, http.StatusInternalServerError, "remote start failed: "+err.Error())
+		return
+	}
+	doneWait := make(chan error, 1)
+	go func() { doneWait <- sess.Wait() }()
+	select {
+	case <-doneWait:
+	case <-time.After(4 * time.Second):
+	}
+	_ = sess.Close()
 
 	// 5. Wait for remote 127.0.0.1:18080 to become reachable through SSH
 	var ready bool
@@ -312,19 +376,104 @@ func handleVPSDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. Start in-process SSH tunnel on tunnelPort
-	if err := startSSHTunnel(req.TunnelPort, req, remoteDir, client); err != nil {
+	// 6. Register in-memory SSH tunnel (zero extra local ports)
+	key := registerSSHTunnel(req, remoteDir, client)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"key":       key,
+		"remoteDir": remoteDir,
+		"proxyPath": "/vps-tunnel/" + key,
+	})
+}
+
+func handleVPSConnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req vpsDeployReq
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Host) == "" {
+		writeErr(w, http.StatusBadRequest, "VPS host is required")
+		return
+	}
+	client, err := dialSSH(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "SSH connection failed: "+err.Error())
+		return
+	}
+	c, derr := client.Dial("tcp", "127.0.0.1:18080")
+	if derr != nil {
 		_ = client.Close()
-		writeErr(w, http.StatusInternalServerError, "tunnel listen failed: "+err.Error())
+		writeErr(w, http.StatusBadGateway, "remote agent not reachable on 127.0.0.1:18080: "+derr.Error())
+		return
+	}
+	_ = c.Close()
+
+	key := registerSSHTunnel(req, "", client)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"key":       key,
+		"proxyPath": "/vps-tunnel/" + key,
+	})
+}
+
+func handleVPSUninstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req vpsDeployReq
+	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Host) == "" {
+		writeErr(w, http.StatusBadRequest, "VPS host is required")
+		return
+	}
+	if strings.TrimSpace(req.SSHUser) == "" {
+		req.SSHUser = "ubuntu"
+	}
+	remoteDir := strings.TrimSpace(req.RemoteDir)
+	if remoteDir == "" {
+		if req.SSHUser == "root" {
+			remoteDir = "/root/wasmos"
+		} else {
+			remoteDir = "/home/" + req.SSHUser + "/wasmos"
+		}
+	}
+	// Safety guard: only ever remove a dedicated .../wasmos directory
+	if !strings.HasSuffix(strings.TrimRight(remoteDir, "/"), "/wasmos") {
+		writeErr(w, http.StatusBadRequest, "unsafe remoteDir")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"tunnelPort": req.TunnelPort,
-		"remoteDir":  remoteDir,
-		"endpoint":   fmt.Sprintf("http://localhost:%d", req.TunnelPort),
-	})
+	client, err := dialSSH(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "SSH connection failed: "+err.Error())
+		return
+	}
+	defer client.Close()
+
+	cmd := fmt.Sprintf(
+		`for p in $(pgrep -f %q 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; sleep 1; rm -rf %q`,
+		remoteDir+"/[s]erver", remoteDir,
+	)
+	if out, err := runSSHCommand(client, cmd, nil); err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("uninstall failed: %v (%s)", err, out))
+		return
+	}
+
+	tunnelsMu.Lock()
+	closeTunnelLocked(makeTunnelKey(req))
+	tunnelsMu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "remoteDir": remoteDir})
 }
 
 func handleVPSTunnels(w http.ResponseWriter, r *http.Request) {
@@ -343,14 +492,45 @@ func handleVPSDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		TunnelPort int `json:"tunnelPort"`
+		Key     string `json:"key"`
+		Host    string `json:"host"`
+		SSHUser string `json:"sshUser"`
+		SSHPort int    `json:"sshPort"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	key := req.Key
+	if key == "" && req.Host != "" {
+		key = makeTunnelKey(vpsDeployReq{Host: req.Host, SSHUser: req.SSHUser, SSHPort: req.SSHPort})
+	}
 	tunnelsMu.Lock()
-	closeTunnelLocked(req.TunnelPort)
+	closeTunnelLocked(key)
 	tunnelsMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func handleVPSTunnelProxy(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/vps-tunnel/")
+	parts := strings.SplitN(rest, "/", 2)
+	key := parts[0]
+	if key == "" {
+		writeErr(w, http.StatusBadRequest, "invalid tunnel key")
+		return
+	}
+	tunnelsMu.Lock()
+	t, ok := tunnels[key]
+	tunnelsMu.Unlock()
+	if !ok || t.proxy == nil {
+		writeErr(w, http.StatusBadGateway, "SSH tunnel is not active")
+		return
+	}
+	subPath := "/"
+	if len(parts) == 2 {
+		subPath = "/" + parts[1]
+	}
+	r.URL.Path = subPath
+	r.Host = "127.0.0.1:18080"
+	t.proxy.ServeHTTP(w, r)
 }

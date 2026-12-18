@@ -6,7 +6,7 @@ import { createToolbar } from "../../components/Toolbar.js";
 import { apiJson } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
 import { escapeHtml } from "../../core/state.js";
-import { openWindow } from "../../core/windowManager.js";
+import { openWindow, closeWindow } from "../../core/windowManager.js";
 import { navigateInternalBrowser } from "../browser/browser.js";
 import { createFileManagerWindow } from "../files/files.js";
 
@@ -101,10 +101,12 @@ export async function checkNginxAvailability() {
     const installed = Boolean(ok && data.installed);
     if (icon) icon.style.display = installed ? "flex" : "none";
     if (dock) dock.style.display = installed ? "flex" : "none";
+    if (!installed && document.getElementById("win-nginx")?.style.display !== "none") closeWindow("win-nginx");
     return installed ? data : null;
   } catch {
     if (icon) icon.style.display = "none";
     if (dock) dock.style.display = "none";
+    if (document.getElementById("win-nginx")?.style.display !== "none") closeWindow("win-nginx");
     return null;
   }
 }

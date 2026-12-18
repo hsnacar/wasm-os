@@ -150,10 +150,19 @@ let profileSyncTimer = null;
 
 export async function syncProfileToServer() {
   try {
+    const acc = getActiveAccount();
+    const payload =
+      acc?.type === "remote"
+        ? {
+            schemaVersion: 1,
+            updatedAt: userProfile.updatedAt,
+            preferences: userProfile.preferences,
+          }
+        : userProfile;
     await fetch(profileApiUrl("/api/profile/state"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(userProfile),
+      body: JSON.stringify(payload),
     });
   } catch {}
 }

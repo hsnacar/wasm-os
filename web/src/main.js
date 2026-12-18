@@ -18,6 +18,7 @@ import { initLogsModule } from "./modules/logs/logs.js";
 import { initProjectsModule } from "./modules/projects/projects.js";
 import { initFirewallModule } from "./modules/firewall/firewall.js";
 import { initNginxModule } from "./modules/nginx/nginx.js";
+import { initApacheModule } from "./modules/apache/apache.js";
 import { initAppsModule } from "./modules/apps/apps.js";
 import { initCleanerModule } from "./modules/cleaner/cleaner.js";
 import { initDatabaseModule } from "./modules/database/database.js";
@@ -50,6 +51,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initLogsModule();
   initFirewallModule();
   initNginxModule();
+  initApacheModule();
   initAppsModule();
   initCleanerModule();
   initDatabaseModule();

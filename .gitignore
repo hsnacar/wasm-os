@@ -1,2 +1,4 @@
 backend/server-linux
 test-vps/sshd-linux
+backend/server-mac
+.wasmos-profile.json

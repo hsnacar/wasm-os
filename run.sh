@@ -4,18 +4,27 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BRIDGE_PID_FILE="/tmp/wasmos-bridge.pid"
 BRIDGE_LOG="/tmp/wasmos-bridge.log"
+NATIVE_PID_FILE="/tmp/wasmos-native.pid"
+NATIVE_LOG="/tmp/wasmos-native.log"
 VPS_HOST="${VPS_HOST:-ubuntu@89.163.213.110}"
 VPS_TUNNEL_PORT="${VPS_TUNNEL_PORT:-9090}"
 
 stop_all() {
   echo "Stopping WasmOS services..."
+  if [[ -f "$NATIVE_PID_FILE" ]]; then
+    kill "$(cat "$NATIVE_PID_FILE")" 2>/dev/null || true
+    rm -f "$NATIVE_PID_FILE"
+  fi
+  pkill -f "backend/server-mac" 2>/dev/null || true
   if [[ -f "$BRIDGE_PID_FILE" ]]; then
     kill "$(cat "$BRIDGE_PID_FILE")" 2>/dev/null || true
     rm -f "$BRIDGE_PID_FILE"
   fi
   pkill -f "local-bridge/main.go" 2>/dev/null || true
   pkill -f "L ${VPS_TUNNEL_PORT}:127.0.0.1:18080" 2>/dev/null || true
-  (cd "$ROOT_DIR" && docker compose down) || true
+  if docker info >/dev/null 2>&1; then
+    (cd "$ROOT_DIR" && docker compose down) || true
+  fi
   echo "Stopped."
   exit 0
 }
@@ -71,7 +80,30 @@ if [[ "$WITH_LOCAL" == true ]]; then
   (cd "$ROOT_DIR" && docker compose up -d $BUILD_FLAG)
 fi
 
-# 4. Start Mac ~/Downloads local bridge on 127.0.0.1:9091
+# 4. In VPS-only mode, run lightweight native Mac WasmOS on 127.0.0.1:8080 (zero Docker/Colima)
+if [[ "$WITH_LOCAL" == false && "$WITH_VPS" == true ]]; then
+  if [[ ! -x "$ROOT_DIR/backend/server-mac" ]]; then
+    echo "Building native Mac WasmOS gateway..."
+    (cd "$ROOT_DIR/backend" && go build -o server-mac .)
+  fi
+  if [[ ! -x "$ROOT_DIR/backend/server-linux" ]]; then
+    echo "Building Linux agent binary for VPS auto-deploy..."
+    (cd "$ROOT_DIR/backend" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o server-linux .)
+  fi
+  if ! lsof -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "Starting native Mac WasmOS on http://localhost:8080 (zero Docker)..."
+    WORKSPACE_DIR="$HOME" \
+    WEB_DIR="$ROOT_DIR/web" \
+    BIND_ADDR="127.0.0.1:8080" \
+    PROFILE_FILE="$ROOT_DIR/.wasmos-profile.json" \
+    WASMOS_LINUX_BIN="$ROOT_DIR/backend/server-linux" \
+    nohup "$ROOT_DIR/backend/server-mac" >"$NATIVE_LOG" 2>&1 </dev/null & echo $! >"$NATIVE_PID_FILE"
+  else
+    echo "Native WasmOS already listening on http://localhost:8080."
+  fi
+fi
+
+# 5. Start Mac ~/Downloads local bridge on 127.0.0.1:9091
 if ! lsof -iTCP:9091 -sTCP:LISTEN >/dev/null 2>&1; then
   echo "Starting Mac ~/Downloads bridge on 127.0.0.1:9091..."
   (cd "$ROOT_DIR/local-bridge" && nohup go run main.go >"$BRIDGE_LOG" 2>&1 </dev/null & echo $! >"$BRIDGE_PID_FILE")
@@ -79,7 +111,7 @@ else
   echo "Mac ~/Downloads bridge already listening on 127.0.0.1:9091."
 fi
 
-# 5. Optionally open SSH tunnel to VPS
+# 6. Optionally open SSH tunnel to VPS
 if [[ "$WITH_VPS" == true ]]; then
   if ! lsof -iTCP:"$VPS_TUNNEL_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
     echo "Opening SSH tunnel to ${VPS_HOST} on localhost:${VPS_TUNNEL_PORT}..."
@@ -91,9 +123,7 @@ fi
 
 echo ""
 echo "WasmOS is ready:"
-if [[ "$WITH_LOCAL" == true ]]; then
-  echo "  Local UI : http://localhost:8080"
-fi
+echo "  Local UI : http://localhost:8080"
 echo "  Downloads: http://127.0.0.1:9091 (Mac ~/Downloads bridge)"
 if [[ "$WITH_VPS" == true ]]; then
   echo "  VPS UI   : http://localhost:${VPS_TUNNEL_PORT}"
