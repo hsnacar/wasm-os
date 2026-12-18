@@ -579,6 +579,11 @@ export function createFileManagerWindow(initialPath = "/") {
       e.preventDefault();
       runtime.activeFileMgrId = winId;
       deleteEntry(state.selectedRemoteItem.path, state.selectedRemoteItem.name);
+    } else if (e.key === "Delete" && state.selectedName && !["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName)) {
+      e.preventDefault();
+      runtime.activeFileMgrId = winId;
+      const targetPath = state.path === "/" ? `/${state.selectedName}` : `${state.path}/${state.selectedName}`;
+      deleteEntry(targetPath, state.selectedName);
     }
   });
 

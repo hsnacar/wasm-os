@@ -74,7 +74,7 @@ func handleConn(nc net.Conn, cfg *ssh.ServerConfig) {
 				_ = newCh.Reject(ssh.UnknownChannelType, "bad payload")
 				continue
 			}
-			target, err := net.Dial("tcp", fmt.Sprintf("%s:%d", d.DestHost, d.DestPort))
+			target, err := net.Dial("tcp", net.JoinHostPort(d.DestHost, fmt.Sprintf("%d", d.DestPort)))
 			if err != nil {
 				_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
 				continue

@@ -171,6 +171,16 @@ func startSSHTunnel(port int, req vpsDeployReq, remoteDir string, client *ssh.Cl
 	tunnels[port] = t
 	tunnelsMu.Unlock()
 
+	// Automatically close listener & clean up map if the underlying SSH session drops
+	go func() {
+		_ = client.Wait()
+		tunnelsMu.Lock()
+		if cur, ok := tunnels[port]; ok && cur == t {
+			closeTunnelLocked(port)
+		}
+		tunnelsMu.Unlock()
+	}()
+
 	go func() {
 		for {
 			localConn, err := ln.Accept()

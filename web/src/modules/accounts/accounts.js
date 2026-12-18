@@ -271,6 +271,8 @@ export function initAccountsModule() {
     errEl.textContent = "";
     stEl.textContent = t("deployingMsg");
     stEl.style.color = "#8b949e";
+    const deployBtn = document.getElementById("btn-deploy-account");
+    if (deployBtn) deployBtn.disabled = true;
     try {
       const res = await fetch("/api/vps/deploy", {
         method: "POST",
@@ -284,17 +286,30 @@ export function initAccountsModule() {
         return;
       }
       const list = getAccountsList();
-      list.push({
-        id: `acc-${Date.now()}`,
-        name,
-        type: "remote",
-        vpsHost: host,
-        sshUser,
-        sshPort,
-        tunnelPort,
-        endpoint: `http://localhost:${tunnelPort}`,
-        pinHash: pin ? hashPinWithWasm(pin) : "",
-      });
+      const existing = list.find((a) => a.type === "remote" && Number(a.tunnelPort) === tunnelPort);
+      if (existing) {
+        Object.assign(existing, {
+          name,
+          vpsHost: host,
+          sshUser,
+          sshPort,
+          tunnelPort,
+          endpoint: `http://localhost:${tunnelPort}`,
+          pinHash: pin ? hashPinWithWasm(pin) : existing.pinHash,
+        });
+      } else {
+        list.push({
+          id: `acc-${Date.now()}`,
+          name,
+          type: "remote",
+          vpsHost: host,
+          sshUser,
+          sshPort,
+          tunnelPort,
+          endpoint: `http://localhost:${tunnelPort}`,
+          pinHash: pin ? hashPinWithWasm(pin) : "",
+        });
+      }
       saveAccounts();
       document.getElementById("acc-name").value = "";
       document.getElementById("acc-host").value = "";
@@ -307,6 +322,8 @@ export function initAccountsModule() {
     } catch (err) {
       errEl.textContent = err.message || String(err);
       stEl.textContent = "";
+    } finally {
+      if (deployBtn) deployBtn.disabled = false;
     }
   };
 

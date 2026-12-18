@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -62,7 +63,7 @@ func buildPostgresDSN(cfg dbConnConfig) string {
 	}
 	u := &url.URL{
 		Scheme: "postgres",
-		Host:   fmt.Sprintf("%s:%d", host, port),
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
 		Path:   "/" + strings.TrimPrefix(cfg.Database, "/"),
 	}
 	if cfg.User != "" {
@@ -92,7 +93,7 @@ func buildMongoURI(cfg dbConnConfig) string {
 	}
 	u := &url.URL{
 		Scheme: "mongodb",
-		Host:   fmt.Sprintf("%s:%d", host, port),
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
 	}
 	if cfg.User != "" {
 		if cfg.Password != "" {
@@ -126,7 +127,7 @@ func buildRedisOpts(cfg dbConnConfig) (*redis.Options, error) {
 		}
 	}
 	return &redis.Options{
-		Addr:     fmt.Sprintf("%s:%d", host, port),
+		Addr:     net.JoinHostPort(host, strconv.Itoa(port)),
 		Password: cfg.Password,
 		DB:       dbNum,
 	}, nil
@@ -183,9 +184,11 @@ func handleDBTest(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "sqlite file path required")
 			return
 		}
-		if _, err := os.Stat(p); err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
+		if p != ":memory:" {
+			if _, err := os.Stat(p); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
 		}
 		db, err := sql.Open("sqlite", p)
 		if err != nil {
@@ -360,6 +363,9 @@ func handleDBSchema(w http.ResponseWriter, r *http.Request) {
 func runSQLQuery(ctx context.Context, db *sql.DB, query string) (map[string]any, error) {
 	start := time.Now()
 	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return nil, fmt.Errorf("SQL query is required")
+	}
 	upper := strings.ToUpper(trimmed)
 	isSelect := strings.HasPrefix(upper, "SELECT") ||
 		strings.HasPrefix(upper, "SHOW") ||

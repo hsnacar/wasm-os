@@ -276,6 +276,15 @@ export function initDatabaseModule() {
     activeConnId = e.target.value;
     const found = dbConnections.find((c) => c.id === activeConnId);
     if (found) populateForm(found);
+    const pill = document.getElementById("db-status-pill");
+    if (pill) {
+      pill.textContent = "-";
+      pill.style.color = "";
+    }
+    const msg = document.getElementById("db-conn-msg");
+    if (msg) msg.textContent = "";
+    const schemaList = document.getElementById("db-schema-list");
+    if (schemaList) schemaList.innerHTML = `<div class="empty">${t("dbNoSchema")}</div>`;
   };
 
   document.getElementById("db-type").onchange = () => {
@@ -316,6 +325,15 @@ function toggleConnForm() {
 
 function newConnectionForm() {
   activeConnId = "";
+  const sel = document.getElementById("db-conn-select");
+  if (sel) sel.value = "";
+  const pill = document.getElementById("db-status-pill");
+  if (pill) {
+    pill.textContent = "-";
+    pill.style.color = "";
+  }
+  const msg = document.getElementById("db-conn-msg");
+  if (msg) msg.textContent = "";
   const form = document.getElementById("db-conn-form");
   if (form) form.style.display = "flex";
   document.getElementById("db-name").value = "Yeni Bağlantı";
