@@ -183,7 +183,7 @@ export function initAccountsModule() {
             <h4 data-i18n="cpBrowserPermsTitle">İzin Verilen Dış Siteler</h4>
             <p class="subtitle" data-i18n="cpBrowserPermsDesc">İç tarayıcının erişebileceği dış domainleri ekleyin (örn: example.com, *.github.com).</p>
             <div style="display:flex;gap:8px;margin-top:8px;">
-              <input id="cp-allow-host" class="modal-input" type="text" placeholder="example.com" style="flex:1;" />
+              <input id="cp-allow-host" class="modal-input" type="text" placeholder="example.com, *.google.com veya *" style="flex:1;" />
               <button id="btn-cp-allow-add" class="btn btn-primary btn-sm" data-i18n="cpAllowAddBtn">+ İzin Ver</button>
             </div>
             <div id="cp-allowed-list" class="acc-list" style="margin-top:10px;"></div>

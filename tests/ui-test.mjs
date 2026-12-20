@@ -1,4 +1,5 @@
 const BASE = process.env.WASMOS_URL || "http://localhost:8080";
+const TEST_DB_PATH = process.env.WASMOS_TEST_DB || `/tmp/wasmos-ui-test-${Date.now()}.db`;
 let passed = 0;
 let failed = 0;
 
@@ -13,11 +14,13 @@ function assert(name, cond, detail = "") {
 }
 
 async function jsonReq(path, body) {
-  const res = await fetch(`${BASE}${path}`, body ? {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  } : undefined);
+  const headers = { "X-Wasmos-DB": TEST_DB_PATH };
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${BASE}${path}`, {
+    method: body ? "POST" : "GET",
+    headers,
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
   const text = await res.text();
   try { return { status: res.status, data: JSON.parse(text) }; } catch { return { status: res.status, data: text }; }
 }

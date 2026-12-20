@@ -430,7 +430,16 @@ export function normalizeHostInput(raw) {
 export function isHostAllowed(hostname) {
   const h = normalizeHostInput(hostname);
   if (!h) return false;
-  return getAllowedHosts().some((allowed) => h === allowed || (allowed.startsWith("*.") && h.endsWith(allowed.slice(1))));
+  return getAllowedHosts().some((allowed) => {
+    const a = normalizeHostInput(allowed);
+    if (!a) return false;
+    if (a === "*") return true;
+    if (a.startsWith("*.")) {
+      const base = a.slice(2);
+      return h === base || h.endsWith("." + base);
+    }
+    return h === a;
+  });
 }
 
 export async function addAllowedHost(raw) {

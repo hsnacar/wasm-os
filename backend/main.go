@@ -1490,31 +1490,66 @@ func handleStartDemo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "port": 8000})
 }
 
-func isExternalHostAllowed(host string) bool {
+func matchAllowedHostPattern(host, pattern string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	a := strings.ToLower(strings.TrimSpace(pattern))
+	if h == "" || a == "" {
+		return false
+	}
+	a = strings.TrimPrefix(a, "https://")
+	a = strings.TrimPrefix(a, "http://")
+	if idx := strings.IndexAny(a, "/:"); idx != -1 {
+		a = a[:idx]
+	}
+	a = strings.TrimSpace(a)
+	if a == "*" {
+		return true
+	}
+	if strings.HasPrefix(a, "*.") {
+		base := a[2:]
+		return h == base || strings.HasSuffix(h, "."+base)
+	}
+	return h == a
+}
+
+func isExternalHostAllowed(r *http.Request, host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "" {
 		return false
 	}
+	var allowedList []string
+
+	// Check SQLite preferences first
+	storageMu.Lock()
+	if db, err := openStorageDB(r, resolveEffectiveUser(r)); err == nil {
+		st := readSQLiteState(db)
+		_ = db.Close()
+		var prefs struct {
+			AllowedHosts []string `json:"allowedHosts"`
+		}
+		if json.Unmarshal(st.Preferences, &prefs) == nil {
+			allowedList = append(allowedList, prefs.AllowedHosts...)
+		}
+	}
+	storageMu.Unlock()
+
+	// Fallback / merge with legacy profile JSON
 	profileMu.Lock()
 	raw, err := os.ReadFile(profileFilePath)
 	profileMu.Unlock()
-	if err != nil {
-		return false
-	}
-	var doc struct {
-		Preferences struct {
-			AllowedHosts []string `json:"allowedHosts"`
-		} `json:"preferences"`
-	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return false
-	}
-	for _, allowed := range doc.Preferences.AllowedHosts {
-		a := strings.ToLower(strings.TrimSpace(allowed))
-		if a == "" {
-			continue
+	if err == nil {
+		var doc struct {
+			Preferences struct {
+				AllowedHosts []string `json:"allowedHosts"`
+			} `json:"preferences"`
 		}
-		if h == a || (strings.HasPrefix(a, "*.") && strings.HasSuffix(h, a[1:])) {
+		if json.Unmarshal(raw, &doc) == nil {
+			allowedList = append(allowedList, doc.Preferences.AllowedHosts...)
+		}
+	}
+
+	for _, allowed := range allowedList {
+		if matchAllowedHostPattern(h, allowed) {
 			return true
 		}
 	}
@@ -1528,7 +1563,7 @@ func handleProxyExternal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid external url")
 		return
 	}
-	if !isExternalHostAllowed(u.Hostname()) {
+	if !isExternalHostAllowed(r, u.Hostname()) {
 		writeErr(w, http.StatusForbidden, "domain not in Control Panel allowlist")
 		return
 	}

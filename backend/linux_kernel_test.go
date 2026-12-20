@@ -22,7 +22,9 @@ func TestChmodValidation(t *testing.T) {
 	rel := "/" + filepath.Base(fPath)
 
 	// Valid chmod
+	testDB := filepath.Join(t.TempDir(), "test.db")
 	req := httptest.NewRequest(http.MethodPost, "/api/chmod", bytes.NewBufferString(`{"path":"`+rel+`","mode":"0755","recursive":false}`))
+	req.Header.Set("X-Wasmos-DB", testDB)
 	w := httptest.NewRecorder()
 	handleChmod(w, req)
 	if w.Code != http.StatusOK {
@@ -91,5 +93,23 @@ func TestRestrictedUserPrivilegedEndpointsForbidden(t *testing.T) {
 				t.Fatalf("%s: expected 403 Forbidden, got %d (%s)", tc.name, w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+func TestMatchAllowedHostPattern(t *testing.T) {
+	if !matchAllowedHostPattern("google.com", "*.google.com") {
+		t.Fatal("expected *.google.com to match apex google.com")
+	}
+	if !matchAllowedHostPattern("mail.google.com", "*.google.com/*") {
+		t.Fatal("expected *.google.com/* to match mail.google.com")
+	}
+	if !matchAllowedHostPattern("docs.google.com", "https://*.google.com/document/d/1") {
+		t.Fatal("expected URL wildcard pattern to match docs.google.com")
+	}
+	if matchAllowedHostPattern("evilgoogle.com", "*.google.com") {
+		t.Fatal("expected *.google.com NOT to match evilgoogle.com")
+	}
+	if !matchAllowedHostPattern("anything.example.org", "*") {
+		t.Fatal("expected * to match any host")
 	}
 }
