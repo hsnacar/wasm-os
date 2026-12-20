@@ -3,9 +3,10 @@
 // ============================================================
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
-import { apiUrl } from "../../core/api.js";
+import { apiUrl, apiHeaders } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
 import { encoder, decoder, runtime } from "../../core/state.js";
+import { showNotification } from "../../core/notify.js";
 import { getWasm, withWasmBytes, readWasmOutput, updateWasmStats } from "../../core/wasm.js";
 import { openWindow } from "../../core/windowManager.js";
 
@@ -297,7 +298,7 @@ function bindInspectorEvents() {
 export async function inspectFile(path) {
   const wasm = getWasm();
   if (!wasm) return;
-  const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(path)}`));
+  const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(path)}`), { headers: apiHeaders() });
   if (!res.ok) return;
   const buf = await res.arrayBuffer();
   currentFileBytes = new Uint8Array(buf);
@@ -486,10 +487,14 @@ async function saveCurrentFile() {
   const content = getEditorValue();
   const res = await fetch(apiUrl("/api/touch"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: apiHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ path: currentFilePath, content }),
   });
-  if (!res.ok) return;
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    showNotification(err.error || "Dosya kaydedilemedi (Yazma yetkisi yok).", "error");
+    return;
+  }
   currentFileBytes = encoder.encode(content);
   const t0 = performance.now();
   const analysisJson = withWasmBytes(currentFileBytes, (ptr, len) => {

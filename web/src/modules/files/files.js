@@ -258,7 +258,7 @@ export function createFileManagerWindow(initialPath = "/") {
           const ok = await confirmOverwrite(item.name);
           if (!ok) return;
         }
-        const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(item.path)}`));
+        const res = await fetch(apiUrl(`/api/file?path=${encodeURIComponent(item.path)}`), { headers: apiHeaders() });
         if (!res.ok) return;
         const blob = await res.blob();
         const saveRes = await fetch(`http://127.0.0.1:9091/save?name=${encodeURIComponent(item.name)}`, {
@@ -416,7 +416,7 @@ export function createFileManagerWindow(initialPath = "/") {
       }
       const tbody = section.querySelector(".fm-tbody");
       tbody.innerHTML = `<tr><td colspan="4" class="empty">${t("loading")}</td></tr>`;
-      const res = await fetch(apiUrl(`/api/find?path=${encodeURIComponent(state.path)}&q=${encodeURIComponent(q)}`));
+      const res = await fetch(apiUrl(`/api/find?path=${encodeURIComponent(state.path)}&q=${encodeURIComponent(q)}`), { headers: apiHeaders() });
       const data = await res.json();
       if (!res.ok) {
         tbody.innerHTML = `<tr><td colspan="4" class="empty">${data.error}</td></tr>`;

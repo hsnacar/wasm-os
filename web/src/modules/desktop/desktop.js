@@ -412,19 +412,19 @@ export function confirmOverwrite(filename) {
 async function runZipAction(endpoint, path) {
   const res = await fetch(apiUrl(endpoint), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: apiHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ path }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    alert(err.error || "Operation failed");
+    showNotification(err.error || "Operation failed", "error");
     return;
   }
   refreshAllFileManagers();
 }
 
 async function openInfoModal(path) {
-  const res = await fetch(apiUrl(`/api/info?path=${encodeURIComponent(path)}`));
+  const res = await fetch(apiUrl(`/api/info?path=${encodeURIComponent(path)}`), { headers: apiHeaders() });
   if (!res.ok) return;
   const info = await res.json();
   document.getElementById("info-modal-title").textContent = `${info.name || "/"} — ${t("infoBtn")}`;

@@ -1098,7 +1098,7 @@ func handleProcKill(w http.ResponseWriter, r *http.Request) {
 		PID    int    `json:"pid"`
 		Signal string `json:"signal"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PID <= 1 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PID < 1 {
 		writeErr(w, http.StatusBadRequest, "invalid PID")
 		return
 	}
@@ -1111,6 +1111,10 @@ func handleProcKill(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "cannot terminate another user's process")
 			return
 		}
+	}
+	if req.PID == 1 {
+		writeErr(w, http.StatusBadRequest, "cannot terminate PID 1")
+		return
 	}
 	sig := "-TERM"
 	if strings.ToUpper(req.Signal) == "KILL" || req.Signal == "9" {
@@ -2523,7 +2527,7 @@ func runUfw(args ...string) (string, error) {
 
 func handleUfwStatus(w http.ResponseWriter, r *http.Request) {
 	if !isEffectiveSuperUser(r) {
-		writeJSON(w, http.StatusOK, map[string]any{"installed": false})
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
 		return
 	}
 	if _, err := exec.LookPath("ufw"); err != nil {

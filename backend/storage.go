@@ -276,13 +276,18 @@ func logAudit(r *http.Request, action, target, detail string) {
 	effUser := resolveEffectiveUser(r)
 	storageMu.Lock()
 	defer storageMu.Unlock()
-	db, err := openStorageDB(r, effUser)
-	if err != nil {
-		return
-	}
-	defer db.Close()
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, _ = db.Exec(`INSERT INTO audit_logs (ts, user, action, target, detail) VALUES (?, ?, ?, ?, ?)`, now, effUser, action, target, detail)
+	if db, err := openStorageDB(r, effUser); err == nil {
+		_, _ = db.Exec(`INSERT INTO audit_logs (ts, user, action, target, detail) VALUES (?, ?, ?, ?, ?)`, now, effUser, action, target, detail)
+		_ = db.Close()
+	}
+	base := currentProcessUser()
+	if effUser != base {
+		if hostDB, err := openStorageDB(nil, base); err == nil {
+			_, _ = hostDB.Exec(`INSERT INTO audit_logs (ts, user, action, target, detail) VALUES (?, ?, ?, ?, ?)`, now, effUser, action, target, detail)
+			_ = hostDB.Close()
+		}
+	}
 }
 
 func handleAuditLogs(w http.ResponseWriter, r *http.Request) {
