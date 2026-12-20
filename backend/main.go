@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -1823,6 +1824,32 @@ func execInWorkspace(r *http.Request, cwdRel string, command string) (stdout str
 	return rawOut, errBuf.String(), exitCode, newCwd
 }
 
+var dangerousCmdPatterns = []struct {
+	re     *regexp.Regexp
+	reason string
+}{
+	{regexp.MustCompile(`(?i)\brm\b[^\n;|&]*--no-preserve-root`), "rm --no-preserve-root engellendi"},
+	{regexp.MustCompile(`(?i)\brm\b\s+-[a-z]*[rR][a-z]*\s+(/(\*|\s|$)|/(etc|bin|sbin|usr|lib|lib64|boot|dev|proc|sys|var|home|root|app|srv)/?\*?(\s|$)|~/?\*?(\s|$)|\$HOME/?\*?(\s|$))`), "Kök veya kritik sistem dizinlerini silme (rm -rf) engellendi"},
+	{regexp.MustCompile(`(?i)\b(mkfs(\.[a-z0-9]+)?|wipefs|fdisk|parted|shred)\b`), "Disk/bölüm formatlama veya kalıcı silme komutu engellendi"},
+	{regexp.MustCompile(`(?i)\bdd\b[^\n;|&]*\bof=/dev/(sd|hd|nvme|vd|xvd|mmcblk)`), "Doğrudan disk aygıtına yazma (dd of=/dev/...) engellendi"},
+	{regexp.MustCompile(`:\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}`), "Fork bomb komutu engellendi"},
+	{regexp.MustCompile(`(?i)\b(chmod|chown)\b\s+-[a-z]*R[a-z]*\s+[^\n;|&]*\s+(/(\*|\s|$)|/(etc|bin|sbin|usr|lib|lib64|boot|dev|proc|sys|var|home|root)/?(\s|$))`), "Kök veya sistem dizinlerinde toplu izin/sahiplik değiştirme engellendi"},
+	{regexp.MustCompile(`(?i)\b(shutdown|poweroff|halt|reboot)\b`), "Sistem kapatma / yeniden başlatma komutu terminalden engellendi"},
+}
+
+func checkDangerousCommand(cmd string) (bool, string) {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false, ""
+	}
+	for _, p := range dangerousCmdPatterns {
+		if p.re.MatchString(trimmed) {
+			return true, p.reason
+		}
+	}
+	return false, ""
+}
+
 func handleTermExec(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
@@ -1834,6 +1861,17 @@ func handleTermExec(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if blocked, reason := checkDangerousCommand(req.Command); blocked {
+		logAudit(r, "term_blocked", req.Cwd, reason+": "+req.Command)
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":    reason,
+			"stdout":   "",
+			"stderr":   "[WasmOS Güvenlik Engeli] " + reason,
+			"exitCode": 126,
+			"cwd":      req.Cwd,
+		})
 		return
 	}
 	stdout, stderr, code, newCwd := execInWorkspace(r, req.Cwd, req.Command)
@@ -1989,7 +2027,8 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// WebSocket -> PTY
+	// WebSocket -> PTY (with line-buffer safety check for destructive commands)
+	var lineBuf []byte
 	for {
 		msgType, data, rerr := conn.ReadMessage()
 		if rerr != nil {
@@ -2006,6 +2045,42 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
+
+		// Inspect typed characters before forwarding Enter to PTY
+		blocked := false
+		blockReason := ""
+		for _, b := range data {
+			switch b {
+			case '\r', '\n':
+				cmdStr := string(lineBuf)
+				if blk, rsn := checkDangerousCommand(cmdStr); blk {
+					blocked = true
+					blockReason = rsn
+					logAudit(r, "term_blocked", "", rsn+": "+cmdStr)
+				}
+				lineBuf = nil
+			case 0x03, 0x15: // Ctrl+C, Ctrl+U
+				lineBuf = nil
+			case 0x7f, 0x08: // Backspace
+				if len(lineBuf) > 0 {
+					lineBuf = lineBuf[:len(lineBuf)-1]
+				}
+			default:
+				if b >= 0x20 && b < 0x7f && len(lineBuf) < 4096 {
+					lineBuf = append(lineBuf, b)
+				}
+			}
+		}
+		if blocked {
+			// Clear current shell line (Ctrl+U), print warning, and issue clean newline
+			_, _ = ptmx.Write([]byte{0x15})
+			wsMu.Lock()
+			_ = conn.WriteMessage(websocket.BinaryMessage, []byte("\r\n\x1b[1;31m[WasmOS Güvenlik Engeli] "+blockReason+"\x1b[0m\r\n"))
+			wsMu.Unlock()
+			_, _ = ptmx.Write([]byte{'\r'})
+			continue
+		}
+
 		if _, werr := ptmx.Write(data); werr != nil {
 			break
 		}

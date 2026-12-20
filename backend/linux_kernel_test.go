@@ -113,3 +113,35 @@ func TestMatchAllowedHostPattern(t *testing.T) {
 		t.Fatal("expected * to match any host")
 	}
 }
+
+func TestCheckDangerousCommand(t *testing.T) {
+	blockedCases := []string{
+		"rm -rf /",
+		"rm -rf /*",
+		"rm -rf /etc",
+		"rm -rf /home/*",
+		"rm -rf --no-preserve-root /tmp/x",
+		"mkfs.ext4 /dev/sda1",
+		"dd if=/dev/zero of=/dev/sda bs=1M",
+		":(){ :|:& };:",
+		"chmod -R 777 /",
+		"shutdown -h now",
+	}
+	for _, cmd := range blockedCases {
+		if blk, _ := checkDangerousCommand(cmd); !blk {
+			t.Fatalf("expected dangerous command to be blocked: %q", cmd)
+		}
+	}
+	allowedCases := []string{
+		"ls -la",
+		"rm -rf /tmp/ui_qa_dir",
+		"rm -f /home/dev1/test.txt",
+		"chmod -R 755 /srv/groups/ekip",
+		"cat /etc/os-release",
+	}
+	for _, cmd := range allowedCases {
+		if blk, reason := checkDangerousCommand(cmd); blk {
+			t.Fatalf("expected safe command NOT to be blocked: %q (reason=%s)", cmd, reason)
+		}
+	}
+}
