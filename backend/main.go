@@ -1769,6 +1769,10 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 // Terminal Execution & Autocomplete
 // ============================================================
 func execInWorkspace(r *http.Request, cwdRel string, command string) (stdout string, stderr string, exitCode int, newCwd string) {
+	if blocked, reason := checkDangerousCommandForReq(r, command); blocked {
+		logAudit(r, "term_blocked", cwdRel, reason+": "+command)
+		return "", "[WasmOS Güvenlik Engeli] " + reason, 126, cwdRel
+	}
 	dir, err := safePathForReq(r, cwdRel)
 	if err != nil {
 		dir = resolveUserRoot(r)
@@ -1791,7 +1795,24 @@ func execInWorkspace(r *http.Request, cwdRel string, command string) (stdout str
 
 	cmd := exec.CommandContext(ctx, shell, "-c", wrapped)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "HOME=/root")
+	homeEnv := "/root"
+	if r != nil {
+		effUser := resolveEffectiveUser(r)
+		if info, ok := lookupUserInfo(effUser); ok {
+			if info.Home != "" {
+				homeEnv = info.Home
+			}
+			if os.Geteuid() == 0 && !isEffectiveSuperUser(r) {
+				cmd.SysProcAttr = &syscall.SysProcAttr{
+					Credential: &syscall.Credential{
+						Uid: uint32(info.UID),
+						Gid: uint32(info.GID),
+					},
+				}
+			}
+		}
+	}
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "HOME="+homeEnv)
 
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -1829,12 +1850,24 @@ var dangerousCmdPatterns = []struct {
 	reason string
 }{
 	{regexp.MustCompile(`(?i)\brm\b[^\n;|&]*--no-preserve-root`), "rm --no-preserve-root engellendi"},
-	{regexp.MustCompile(`(?i)\brm\b\s+-[a-z]*[rR][a-z]*\s+(/(\*|\s|$)|/(etc|bin|sbin|usr|lib|lib64|boot|dev|proc|sys|var|home|root|app|srv)/?\*?(\s|$)|~/?\*?(\s|$)|\$HOME/?\*?(\s|$))`), "Kök veya kritik sistem dizinlerini silme (rm -rf) engellendi"},
+	{regexp.MustCompile(`(?i)\brm\b(\s+-[a-z-]+)+\s+(/(\*|\s|$)|/(etc|bin|sbin|usr|lib|lib64|boot|dev|proc|sys|var|home|root|app|srv)/?\*?(\s|$)|~/?\*?(\s|$)|\$HOME/?\*?(\s|$))`), "Kök veya kritik sistem dizinlerini silme (rm -rf) engellendi"},
+	{regexp.MustCompile(`(?i)\bfind\b\s+(/|/(etc|bin|sbin|usr|lib|lib64|boot|dev|proc|sys|var|home|root)\b)(\s+[^\n;|&]*)?-delete\b`), "Sistem dizinlerinde find -delete engellendi"},
 	{regexp.MustCompile(`(?i)\b(mkfs(\.[a-z0-9]+)?|wipefs|fdisk|parted|shred)\b`), "Disk/bölüm formatlama veya kalıcı silme komutu engellendi"},
 	{regexp.MustCompile(`(?i)\bdd\b[^\n;|&]*\bof=/dev/(sd|hd|nvme|vd|xvd|mmcblk)`), "Doğrudan disk aygıtına yazma (dd of=/dev/...) engellendi"},
+	{regexp.MustCompile(`(?i)>\s*/dev/(sd|hd|nvme|vd|xvd|mmcblk)`), "Doğrudan disk aygıtına yönlendirme (> /dev/...) engellendi"},
 	{regexp.MustCompile(`:\(\)\s*\{[^}]*:\s*\|\s*:[^}]*\}`), "Fork bomb komutu engellendi"},
-	{regexp.MustCompile(`(?i)\b(chmod|chown)\b\s+-[a-z]*R[a-z]*\s+[^\n;|&]*\s+(/(\*|\s|$)|/(etc|bin|sbin|usr|lib|lib64|boot|dev|proc|sys|var|home|root)/?(\s|$))`), "Kök veya sistem dizinlerinde toplu izin/sahiplik değiştirme engellendi"},
+	{regexp.MustCompile(`(?i)\b(chmod|chown)\b\s+[^\n;|&]*\s+(/(\*|\s|$)|/(etc|bin|sbin|usr|lib|lib64|boot|dev|proc|sys|var|home|root)/?(\s|$))`), "Kök veya sistem dizinlerinde izin/sahiplik değiştirme engellendi"},
 	{regexp.MustCompile(`(?i)\b(shutdown|poweroff|halt|reboot)\b`), "Sistem kapatma / yeniden başlatma komutu terminalden engellendi"},
+}
+
+func normalizeCmdForGuard(cmd string) string {
+	s := strings.TrimSpace(cmd)
+	s = strings.ReplaceAll(s, `\`, "")
+	s = strings.ReplaceAll(s, `"`, "")
+	s = strings.ReplaceAll(s, `'`, "")
+	s = regexp.MustCompile(`(?i)(/usr)?/s?bin/(rm|chmod|chown|mkfs|dd|shutdown|reboot|halt|poweroff)\b`).ReplaceAllString(s, "$2")
+	s = regexp.MustCompile(`(?i)\bcommand\s+(rm|chmod|chown)\b`).ReplaceAllString(s, "$1")
+	return s
 }
 
 func getTermAllowlist(r *http.Request) []string {
@@ -1893,11 +1926,12 @@ func checkDangerousCommandForReq(r *http.Request, cmd string) (bool, string) {
 	if trimmed == "" {
 		return false, ""
 	}
-	if r != nil && isEffectiveSuperUser(r) && isCommandInAllowlist(trimmed, getTermAllowlist(r)) {
+	norm := normalizeCmdForGuard(trimmed)
+	if r != nil && isEffectiveSuperUser(r) && (isCommandInAllowlist(trimmed, getTermAllowlist(r)) || isCommandInAllowlist(norm, getTermAllowlist(r))) {
 		return false, ""
 	}
 	for _, p := range dangerousCmdPatterns {
-		if p.re.MatchString(trimmed) {
+		if p.re.MatchString(trimmed) || p.re.MatchString(norm) {
 			return true, p.reason
 		}
 	}
@@ -3635,6 +3669,11 @@ func main() {
 	mux.HandleFunc("/api/apps/upgrade", handleAppsUpgrade)
 	mux.HandleFunc("/api/cleaner/scan", handleCleanerScan)
 	mux.HandleFunc("/api/cleaner/clean", handleCleanerClean)
+	mux.HandleFunc("/api/cron/list", handleCronList)
+	mux.HandleFunc("/api/cron/save", handleCronSave)
+	mux.HandleFunc("/api/cron/toggle", handleCronToggle)
+	mux.HandleFunc("/api/cron/delete", handleCronDelete)
+	mux.HandleFunc("/api/cron/run", handleCronRun)
 	mux.HandleFunc("/api/db/test", handleDBTest)
 	mux.HandleFunc("/api/db/schema", handleDBSchema)
 	mux.HandleFunc("/api/db/query", handleDBQuery)

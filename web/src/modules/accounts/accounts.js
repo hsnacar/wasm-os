@@ -211,6 +211,7 @@ export function initAccountsModule() {
               <button class="btn btn-sm cp-open-win" data-win="win-apps">📦 <span data-i18n="appsTitle">Apps &amp; Paketler</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-cleaner">🧹 <span data-i18n="cleanerTitle">Disk Temizleyici</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-logs">📜 <span data-i18n="logsTitle">Log İzleyici</span></button>
+              <button class="btn btn-sm cp-open-win" data-win="win-cron">⏰ <span>Cron</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-terminal">>_ <span data-i18n="terminalTitle">Terminal</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-browser">🌍 <span data-i18n="browserTitle">Tarayıcı</span></button>
             </div>

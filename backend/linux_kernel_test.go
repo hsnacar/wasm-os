@@ -126,6 +126,13 @@ func TestCheckDangerousCommand(t *testing.T) {
 		":(){ :|:& };:",
 		"chmod -R 777 /",
 		"shutdown -h now",
+		`"rm" -rf /`,
+		`\rm -rf /`,
+		`/bin/rm -r -f /etc`,
+		`command rm -rf /var`,
+		`find / -delete`,
+		`> /dev/sda`,
+		`chmod 000 /etc`,
 	}
 	for _, cmd := range blockedCases {
 		if blk, _ := checkDangerousCommand(cmd); !blk {

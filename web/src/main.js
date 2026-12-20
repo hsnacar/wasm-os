@@ -22,6 +22,7 @@ import { initApacheModule } from "./modules/apache/apache.js";
 import { initAppsModule } from "./modules/apps/apps.js";
 import { initCleanerModule } from "./modules/cleaner/cleaner.js";
 import { initDatabaseModule } from "./modules/database/database.js";
+import { initCronModule } from "./modules/cron/cron.js";
 
 // Portable profile API (kept for export/import readiness)
 window.WasmOSProfile = {
@@ -59,6 +60,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initAppsModule();
   initCleanerModule();
   initDatabaseModule();
+  initCronModule();
   initDesktopModule();
   initProjectsModule();
 

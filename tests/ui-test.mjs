@@ -298,6 +298,9 @@ async function run() {
   assert("UI Input Validation: strict int/port/name/host bindings", validateJs.includes("bindStrictIntInput") && validateJs.includes("validateLinuxName") && accountsJs.includes("bindStrictIntInput") && desktopJs.includes("bindLinuxNameInput"));
   const termAllowRes = await jsonReq("/api/term/allowlist");
   assert("API /api/term/allowlist & Control Panel Sudo Allowlist UI", termAllowRes.status === 200 && Array.isArray(termAllowRes.data.allowlist) && accountsJs.includes("cp-term-allowlist-card"));
+  const cronListRes = await jsonReq("/api/cron/list");
+  const cronJs = await (await fetch(`${BASE}/src/modules/cron/cron.js`)).text();
+  assert("API /api/cron/list & Cron Window UI", cronListRes.status === 200 && Array.isArray(cronListRes.data.jobs) && html.includes("win-cron") && cronJs.includes("cron-form-card"));
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);
