@@ -296,6 +296,8 @@ async function run() {
   const validateJs = await (await fetch(`${BASE}/src/core/validate.js`)).text();
   assert("UI Notification Center: notify.js & os-toast CSS", notifyJs.includes("showNotification") && baseCss.includes("os-toast-container") && baseCss.includes("input-invalid"));
   assert("UI Input Validation: strict int/port/name/host bindings", validateJs.includes("bindStrictIntInput") && validateJs.includes("validateLinuxName") && accountsJs.includes("bindStrictIntInput") && desktopJs.includes("bindLinuxNameInput"));
+  const termAllowRes = await jsonReq("/api/term/allowlist");
+  assert("API /api/term/allowlist & Control Panel Sudo Allowlist UI", termAllowRes.status === 200 && Array.isArray(termAllowRes.data.allowlist) && accountsJs.includes("cp-term-allowlist-card"));
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

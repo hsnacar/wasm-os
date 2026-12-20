@@ -145,3 +145,16 @@ func TestCheckDangerousCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestTermAllowlistMatching(t *testing.T) {
+	allowlist := []string{"reboot", "rm -rf /var/cache/"}
+	if !isCommandInAllowlist("reboot", allowlist) {
+		t.Fatal("expected exact command 'reboot' to match allowlist")
+	}
+	if !isCommandInAllowlist("rm -rf /var/cache/apt", allowlist) {
+		t.Fatal("expected prefix 'rm -rf /var/cache/apt' to match allowlist")
+	}
+	if isCommandInAllowlist("rm -rf /etc", allowlist) {
+		t.Fatal("expected 'rm -rf /etc' NOT to match allowlist")
+	}
+}

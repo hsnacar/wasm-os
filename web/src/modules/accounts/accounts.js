@@ -215,6 +215,15 @@ export function initAccountsModule() {
               <button class="btn btn-sm cp-open-win" data-win="win-browser">🌍 <span data-i18n="browserTitle">Tarayıcı</span></button>
             </div>
           </div>
+          <div id="cp-term-allowlist-card" class="monitor-card" style="display:none;margin-top:10px;">
+            <h4>🛡️ Terminal Komut İzin Listesi (Sudo Allowlist)</h4>
+            <p class="subtitle">Yalnızca <code>sudo</code> yetkili kullanıcılar güvenlik engelindeki komutlara (örn. <code>reboot</code>, <code>rm -rf /var/cache/</code>) buradan izin verebilir. Kısıtlı kullanıcılar bu listeden yararlanamaz.</p>
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <input id="cp-term-allow-input" class="modal-input" type="text" placeholder="Örn: reboot veya rm -rf /var/cache/" style="flex:1;" />
+              <button id="btn-cp-term-allow-add" class="btn btn-primary btn-sm" type="button">+ İzin Ver</button>
+            </div>
+            <div id="cp-term-allow-list" class="acc-list" style="margin-top:10px;"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -229,7 +238,22 @@ export function initAccountsModule() {
     onOpen: () => {
       refreshLinuxUsersUI();
       loadMcpToolsIntoCp();
+      refreshTermAllowlistUI();
     },
+  });
+
+  document.getElementById("btn-cp-term-allow-add")?.addEventListener("click", async () => {
+    const inp = document.getElementById("cp-term-allow-input");
+    const pat = inp ? inp.value.trim() : "";
+    if (!pat) return;
+    const { ok, data } = await apiJson("/api/term/allowlist", { action: "add", pattern: pat });
+    if (!ok) {
+      showNotification(data.error || "Eklenemedi", "error");
+      return;
+    }
+    if (inp) inp.value = "";
+    showNotification(`"${pat}" terminal izin listesine eklendi.`, "success");
+    refreshTermAllowlistUI();
   });
 
   document.querySelectorAll(".cp-nav-item").forEach((btn) => {
@@ -1085,8 +1109,54 @@ export function switchCpSection(section) {
   });
   if (section === "accounts") refreshLinuxUsersUI();
   if (section === "browserPerms") renderAllowedHostsUI();
+  if (section === "tools") refreshTermAllowlistUI();
   if (section === "backup") refreshStorageInfo();
   if (section === "mcp") loadMcpToolsIntoCp();
+}
+
+export async function refreshTermAllowlistUI() {
+  const card = document.getElementById("cp-term-allowlist-card");
+  const listEl = document.getElementById("cp-term-allow-list");
+  if (!card || !listEl) return;
+  try {
+    const res = await fetch(apiUrl("/api/term/allowlist"), { headers: apiHeaders() });
+    if (!res.ok) {
+      card.style.display = "none";
+      return;
+    }
+    const data = await res.json();
+    if (!data.isSuperUser) {
+      card.style.display = "none";
+      return;
+    }
+    card.style.display = "block";
+    const items = data.allowlist || [];
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="empty">Henüz izin verilen istisna komut yok.</div>`;
+      return;
+    }
+    listEl.innerHTML = "";
+    for (const pat of items) {
+      const row = document.createElement("div");
+      row.className = "acc-row";
+      row.innerHTML = `
+        <code>${escapeHtml(pat)}</code>
+        <button class="btn btn-sm btn-danger term-allow-del-btn" type="button">Sil</button>
+      `;
+      row.querySelector(".term-allow-del-btn")?.addEventListener("click", async () => {
+        const r = await apiJson("/api/term/allowlist", { action: "remove", pattern: pat });
+        if (!r.ok) {
+          showNotification(r.data.error || "Silinemedi", "error");
+          return;
+        }
+        showNotification(`"${pat}" izin listesinden kaldırıldı.`, "info");
+        refreshTermAllowlistUI();
+      });
+      listEl.appendChild(row);
+    }
+  } catch {
+    card.style.display = "none";
+  }
 }
 
 async function refreshStorageInfo() {

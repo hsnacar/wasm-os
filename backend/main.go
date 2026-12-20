@@ -1837,9 +1837,63 @@ var dangerousCmdPatterns = []struct {
 	{regexp.MustCompile(`(?i)\b(shutdown|poweroff|halt|reboot)\b`), "Sistem kapatma / yeniden başlatma komutu terminalden engellendi"},
 }
 
-func checkDangerousCommand(cmd string) (bool, string) {
+func getTermAllowlist(r *http.Request) []string {
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	db, err := openStorageDB(r, currentProcessUser())
+	if err != nil {
+		return []string{}
+	}
+	defer db.Close()
+	raw := getKV(db, "term_allowlist")
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	var list []string
+	if json.Unmarshal([]byte(raw), &list) != nil {
+		return []string{}
+	}
+	return list
+}
+
+func saveTermAllowlist(r *http.Request, list []string) error {
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	db, err := openStorageDB(r, currentProcessUser())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return setKV(db, "term_allowlist", string(b))
+}
+
+func isCommandInAllowlist(cmd string, allowlist []string) bool {
+	c := strings.ToLower(strings.TrimSpace(cmd))
+	if c == "" {
+		return false
+	}
+	for _, item := range allowlist {
+		p := strings.ToLower(strings.TrimSpace(item))
+		if p == "" {
+			continue
+		}
+		if c == p || strings.HasPrefix(c, p+" ") || (strings.HasSuffix(p, "/") && strings.HasPrefix(c, p)) || strings.HasPrefix(c, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func checkDangerousCommandForReq(r *http.Request, cmd string) (bool, string) {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
+		return false, ""
+	}
+	if r != nil && isEffectiveSuperUser(r) && isCommandInAllowlist(trimmed, getTermAllowlist(r)) {
 		return false, ""
 	}
 	for _, p := range dangerousCmdPatterns {
@@ -1848,6 +1902,77 @@ func checkDangerousCommand(cmd string) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+func checkDangerousCommand(cmd string) (bool, string) {
+	return checkDangerousCommandForReq(nil, cmd)
+}
+
+func handleTermAllowlist(w http.ResponseWriter, r *http.Request) {
+	isSuper := isEffectiveSuperUser(r)
+	switch r.Method {
+	case http.MethodGet:
+		list := getTermAllowlist(r)
+		if !isSuper {
+			list = []string{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"allowlist":   list,
+			"isSuperUser": isSuper,
+		})
+	case http.MethodPost:
+		if !isSuper {
+			writeErr(w, http.StatusForbidden, "superuser (root/sudo) privileges required")
+			return
+		}
+		var req struct {
+			Action  string `json:"action"` // add | remove
+			Pattern string `json:"pattern"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 16*1024)).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		pat := strings.TrimSpace(req.Pattern)
+		if pat == "" || len(pat) > 200 {
+			writeErr(w, http.StatusBadRequest, "invalid command pattern (1-200 chars)")
+			return
+		}
+		list := getTermAllowlist(r)
+		if req.Action == "remove" {
+			next := make([]string, 0, len(list))
+			for _, item := range list {
+				if !strings.EqualFold(strings.TrimSpace(item), pat) {
+					next = append(next, item)
+				}
+			}
+			if err := saveTermAllowlist(r, next); err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			logAudit(r, "term_allowlist_remove", pat, "")
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "allowlist": next})
+			return
+		}
+		exists := false
+		for _, item := range list {
+			if strings.EqualFold(strings.TrimSpace(item), pat) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			list = append(list, pat)
+		}
+		if err := saveTermAllowlist(r, list); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		logAudit(r, "term_allowlist_add", pat, "")
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "allowlist": list})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "GET or POST required")
+	}
 }
 
 func handleTermExec(w http.ResponseWriter, r *http.Request) {
@@ -1863,7 +1988,7 @@ func handleTermExec(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if blocked, reason := checkDangerousCommand(req.Command); blocked {
+	if blocked, reason := checkDangerousCommandForReq(r, req.Command); blocked {
 		logAudit(r, "term_blocked", req.Cwd, reason+": "+req.Command)
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":    reason,
@@ -2053,7 +2178,7 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 			switch b {
 			case '\r', '\n':
 				cmdStr := string(lineBuf)
-				if blk, rsn := checkDangerousCommand(cmdStr); blk {
+				if blk, rsn := checkDangerousCommandForReq(r, cmdStr); blk {
 					blocked = true
 					blockReason = rsn
 					logAudit(r, "term_blocked", "", rsn+": "+cmdStr)
@@ -3488,6 +3613,7 @@ func main() {
 	mux.HandleFunc("/api/unzip", handleUnzip)
 	mux.HandleFunc("/api/file", handleFile)
 	mux.HandleFunc("/api/term/exec", handleTermExec)
+	mux.HandleFunc("/api/term/allowlist", handleTermAllowlist)
 	mux.HandleFunc("/api/term/complete", handleTermComplete)
 	mux.HandleFunc("/api/term/ws", handleTermWS)
 	mux.HandleFunc("/api/ufw/status", handleUfwStatus)
