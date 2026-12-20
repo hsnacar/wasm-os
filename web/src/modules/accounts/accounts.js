@@ -3,7 +3,7 @@
 // ============================================================
 import { createOsWindow } from "../../components/OsWindow.js";
 import { t, applyLanguage, getLang, setLang } from "../../core/i18n.js";
-import { apiUrl, apiJson } from "../../core/api.js";
+import { apiUrl, apiJson, apiHeaders } from "../../core/api.js";
 import { showNotification } from "../../core/notify.js";
 import { bindStrictIntInput, bindLinuxNameInput, bindHostInput, validateLinuxName } from "../../core/validate.js";
 import {

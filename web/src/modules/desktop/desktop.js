@@ -202,7 +202,7 @@ async function submitCreateModal() {
 
   const res = await fetch(apiUrl(endpoint), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: apiHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
@@ -224,7 +224,7 @@ async function confirmDelete() {
   if (!pendingDeletePath) return;
   await fetch(apiUrl("/api/delete"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: apiHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ path: pendingDeletePath }),
   });
   document.getElementById("delete-modal").style.display = "none";
@@ -256,7 +256,7 @@ async function submitRenameModal() {
   const newPath = `${parent}/${newName}`;
   const res = await fetch(apiUrl("/api/rename"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: apiHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ oldPath: pendingRenamePath, newPath }),
   });
   if (!res.ok) {

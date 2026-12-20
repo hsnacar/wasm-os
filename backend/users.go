@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -156,20 +157,20 @@ func listSystemLinuxUsers() []linuxUserInfo {
 
 func handleUsersList(w http.ResponseWriter, r *http.Request) {
 	base := currentProcessUser()
-	super := isProcessSuperUser()
 	eff := resolveEffectiveUser(r)
+	super := isEffectiveSuperUser(r)
 	users := []linuxUserInfo{}
 	if super {
 		users = listSystemLinuxUsers()
 	} else {
 		for _, u := range listSystemLinuxUsers() {
-			if u.Username == base {
+			if u.Username == eff {
 				users = append(users, u)
 				break
 			}
 		}
 		if len(users) == 0 {
-			users = append(users, linuxUserInfo{Username: base, UID: os.Getuid(), GID: os.Getgid(), IsSudo: false})
+			users = append(users, linuxUserInfo{Username: eff, UID: os.Getuid(), GID: os.Getgid(), IsSudo: false})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -185,7 +186,7 @@ func handleUsersCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	if !isProcessSuperUser() {
+	if !isEffectiveSuperUser(r) {
 		writeErr(w, http.StatusForbidden, "superuser (root/sudo) privileges required")
 		return
 	}
@@ -210,14 +211,27 @@ func handleUsersCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	args := []string{"-m", "-s", "/bin/bash"}
-	if h := strings.TrimSpace(req.HomeDir); h != "" && strings.HasPrefix(h, "/") {
-		args = append(args, "-d", h)
-	}
-	args = append(args, uname)
-	if out, err := runPrivileged(10*time.Second, "useradd", args...); err != nil {
-		writeErr(w, http.StatusBadRequest, "useradd failed: "+out)
-		return
+	if _, err := exec.LookPath("useradd"); err == nil {
+		args := []string{"-m", "-s", "/bin/bash"}
+		if h := strings.TrimSpace(req.HomeDir); h != "" && strings.HasPrefix(h, "/") {
+			args = append(args, "-d", h)
+		}
+		args = append(args, uname)
+		if out, err := runPrivileged(10*time.Second, "useradd", args...); err != nil {
+			writeErr(w, http.StatusBadRequest, "useradd failed: "+out)
+			return
+		}
+	} else {
+		// Alpine BusyBox adduser fallback
+		args := []string{"-D", "-s", "/bin/sh"}
+		if h := strings.TrimSpace(req.HomeDir); h != "" && strings.HasPrefix(h, "/") {
+			args = append(args, "-h", h)
+		}
+		args = append(args, uname)
+		if out, err := runPrivileged(10*time.Second, "adduser", args...); err != nil {
+			writeErr(w, http.StatusBadRequest, "adduser failed: "+out)
+			return
+		}
 	}
 
 	// Set password via chpasswd
@@ -253,7 +267,7 @@ func handleUsersDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	if !isProcessSuperUser() {
+	if !isEffectiveSuperUser(r) {
 		writeErr(w, http.StatusForbidden, "superuser (root/sudo) privileges required")
 		return
 	}
@@ -271,14 +285,26 @@ func handleUsersDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "cannot delete root, active process user, or invalid user")
 		return
 	}
-	args := []string{}
-	if req.RemoveHome {
-		args = append(args, "-r")
-	}
-	args = append(args, uname)
-	if out, err := runPrivileged(10*time.Second, "userdel", args...); err != nil {
-		writeErr(w, http.StatusBadRequest, "userdel failed: "+out)
-		return
+	if _, err := exec.LookPath("userdel"); err == nil {
+		args := []string{}
+		if req.RemoveHome {
+			args = append(args, "-r")
+		}
+		args = append(args, uname)
+		if out, err := runPrivileged(10*time.Second, "userdel", args...); err != nil {
+			writeErr(w, http.StatusBadRequest, "userdel failed: "+out)
+			return
+		}
+	} else {
+		args := []string{}
+		if req.RemoveHome {
+			args = append(args, "--remove-home")
+		}
+		args = append(args, uname)
+		if out, err := runPrivileged(10*time.Second, "deluser", args...); err != nil {
+			writeErr(w, http.StatusBadRequest, "deluser failed: "+out)
+			return
+		}
 	}
 	logAudit(r, "user_delete", uname, fmt.Sprintf("removeHome=%v", req.RemoveHome))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": uname})
@@ -463,9 +489,16 @@ func handleGroupsCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid group name")
 		return
 	}
-	if out, err := runPrivileged(5*time.Second, "groupadd", "-f", gname); err != nil {
-		writeErr(w, http.StatusBadRequest, "groupadd failed: "+out)
-		return
+	if _, err := exec.LookPath("groupadd"); err == nil {
+		if out, err := runPrivileged(5*time.Second, "groupadd", "-f", gname); err != nil {
+			writeErr(w, http.StatusBadRequest, "groupadd failed: "+out)
+			return
+		}
+	} else {
+		if out, err := runPrivileged(5*time.Second, "addgroup", gname); err != nil && !strings.Contains(out, "in use") {
+			writeErr(w, http.StatusBadRequest, "addgroup failed: "+out)
+			return
+		}
 	}
 	dirPath := strings.TrimSpace(req.DirPath)
 	if req.CreateDir && dirPath == "" {
@@ -518,15 +551,29 @@ func handleGroupsMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "remove" {
-		if out, err := runPrivileged(5*time.Second, "gpasswd", "-d", uname, gname); err != nil {
-			writeErr(w, http.StatusBadRequest, "gpasswd failed: "+out)
-			return
+		if _, err := exec.LookPath("gpasswd"); err == nil {
+			if out, err := runPrivileged(5*time.Second, "gpasswd", "-d", uname, gname); err != nil {
+				writeErr(w, http.StatusBadRequest, "gpasswd failed: "+out)
+				return
+			}
+		} else {
+			if out, err := runPrivileged(5*time.Second, "delgroup", uname, gname); err != nil {
+				writeErr(w, http.StatusBadRequest, "delgroup failed: "+out)
+				return
+			}
 		}
 		logAudit(r, "group_member_remove", gname, "user="+uname)
 	} else {
-		if out, err := runPrivileged(5*time.Second, "usermod", "-aG", gname, uname); err != nil {
-			writeErr(w, http.StatusBadRequest, "usermod failed: "+out)
-			return
+		if _, err := exec.LookPath("usermod"); err == nil {
+			if out, err := runPrivileged(5*time.Second, "usermod", "-aG", gname, uname); err != nil {
+				writeErr(w, http.StatusBadRequest, "usermod failed: "+out)
+				return
+			}
+		} else {
+			if out, err := runPrivileged(5*time.Second, "addgroup", uname, gname); err != nil {
+				writeErr(w, http.StatusBadRequest, "addgroup failed: "+out)
+				return
+			}
 		}
 		logAudit(r, "group_member_add", gname, "user="+uname)
 	}
@@ -560,9 +607,16 @@ func handleGroupsDelete(w http.ResponseWriter, r *http.Request) {
 		_ = db.Close()
 	}
 	storageMu.Unlock()
-	if out, err := runPrivileged(5*time.Second, "groupdel", gname); err != nil {
-		writeErr(w, http.StatusBadRequest, "groupdel failed: "+out)
-		return
+	if _, err := exec.LookPath("groupdel"); err == nil {
+		if out, err := runPrivileged(5*time.Second, "groupdel", gname); err != nil {
+			writeErr(w, http.StatusBadRequest, "groupdel failed: "+out)
+			return
+		}
+	} else {
+		if out, err := runPrivileged(5*time.Second, "delgroup", gname); err != nil {
+			writeErr(w, http.StatusBadRequest, "delgroup failed: "+out)
+			return
+		}
 	}
 	logAudit(r, "group_delete", gname, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

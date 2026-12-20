@@ -685,6 +685,66 @@ func handleFind(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func canUserWritePath(r *http.Request, target string) bool {
+	if isEffectiveSuperUser(r) {
+		return true
+	}
+	effUser := resolveEffectiveUser(r)
+	info, err := os.Stat(target)
+	if err != nil {
+		// Creating new entry: check parent dir write bit
+		parentInfo, perr := os.Stat(filepath.Dir(target))
+		if perr != nil {
+			return false
+		}
+		info = parentInfo
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return true
+	}
+	perm := info.Mode().Perm()
+	uInfo, uok := lookupUserInfo(effUser)
+	if uok && int(st.Uid) == uInfo.UID && (perm&0200 != 0) {
+		return true
+	}
+	if g, gerr := user.LookupGroupId(strconv.FormatUint(uint64(st.Gid), 10)); gerr == nil {
+		for _, ug := range getUserGroups(effUser) {
+			if ug == g.Name && (perm&0020 != 0) {
+				return true
+			}
+		}
+	}
+	return perm&0002 != 0
+}
+
+func applyCreatedOwnership(r *http.Request, target string, isDir bool) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	effUser := resolveEffectiveUser(r)
+	if effUser == "" || effUser == "root" {
+		return
+	}
+	uInfo, ok := lookupUserInfo(effUser)
+	if !ok {
+		return
+	}
+	gid := uInfo.GID
+	parentInfo, perr := os.Stat(filepath.Dir(target))
+	if perr == nil && (parentInfo.Mode()&os.ModeSetgid != 0) {
+		if pst, ok := parentInfo.Sys().(*syscall.Stat_t); ok {
+			gid = int(pst.Gid)
+			if isDir {
+				_ = os.Chmod(target, 02770)
+			} else {
+				_ = os.Chmod(target, 0660)
+			}
+		}
+	}
+	_ = os.Chown(target, uInfo.UID, gid)
+}
+
 func handleMkdir(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
@@ -699,13 +759,18 @@ func handleMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := safePathForReq(r, req.Path)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if !canUserWritePath(r, target) {
+		writeErr(w, http.StatusForbidden, "permission denied (DAC write check)")
 		return
 	}
 	if err := os.MkdirAll(target, 0755); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	applyCreatedOwnership(r, target, true)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -724,9 +789,15 @@ func handleTouch(w http.ResponseWriter, r *http.Request) {
 	}
 	target, err := safePathForReq(r, req.Path)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}
+	if !canUserWritePath(r, target) {
+		writeErr(w, http.StatusForbidden, "permission denied (DAC write check)")
+		return
+	}
+	_, statErr := os.Stat(target)
+	isNew := os.IsNotExist(statErr)
 	mode := os.FileMode(0644)
 	if info, err := os.Stat(target); err == nil {
 		mode = info.Mode().Perm()
@@ -744,6 +815,9 @@ func handleTouch(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if isNew {
+		applyCreatedOwnership(r, target, false)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
