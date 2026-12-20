@@ -5,7 +5,8 @@ import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { apiJson } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
-import { escapeHtml } from "../../core/state.js";
+import { escapeHtml, saveDbConnectionsState } from "../../core/state.js";
+import { bindStrictIntInput } from "../../core/validate.js";
 
 const DB_CONNS_KEY = "wasmos_db_connections_v1";
 
@@ -76,7 +77,14 @@ function loadDbConnections() {
 }
 
 function saveDbConnections() {
-  localStorage.setItem(DB_CONNS_KEY, JSON.stringify(dbConnections));
+  saveDbConnectionsState(dbConnections);
+}
+
+export function reloadDbConnectionsFromStorage() {
+  dbConnections = loadDbConnections();
+  activeConnId = dbConnections[0]?.id || "";
+  renderConnSelect();
+  if (dbConnections[0]) populateForm(dbConnections[0]);
 }
 
 function getFormConfig() {
@@ -167,7 +175,7 @@ export function initDatabaseModule() {
   const body = `
     <div class="db-layout">
       <aside class="db-sidebar">
-        <div id="db-conn-form" class="db-conn-form">
+        <div id="db-conn-form" class="db-conn-form" style="display:none;">
           <div class="sidebar-title" data-i18n="dbConnConfigTitle">Bağlantı Ayarları</div>
           <input id="db-name" class="modal-input" type="text" placeholder="Bağlantı Adı" />
           <select id="db-type" class="modal-input">
@@ -292,6 +300,7 @@ export function initDatabaseModule() {
     document.getElementById("db-port").value = DEFAULT_PORTS[tp] || "";
     syncDbTypeUI();
   };
+  bindStrictIntInput(document.getElementById("db-port"), { min: 0, max: 65535, allowEmpty: true, label: "Veritabanı Portu" });
 
   document.getElementById("db-uri").oninput = (e) => {
     const raw = e.target.value.trim();

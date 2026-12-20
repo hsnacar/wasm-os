@@ -1,9 +1,11 @@
 // ============================================================
 // Module: Desktop, Topbar, Dock, Context Menu & OS Modals
 // ============================================================
-import { apiUrl } from "../../core/api.js";
+import { apiUrl, apiHeaders } from "../../core/api.js";
 import { t, getLang, setLang } from "../../core/i18n.js";
-import { runtime, escapeHtml, formatBytes } from "../../core/state.js";
+import { runtime, escapeHtml, formatBytes, getIsSuperUser } from "../../core/state.js";
+import { showNotification } from "../../core/notify.js";
+import { bindLinuxNameInput, validateLinuxName } from "../../core/validate.js";
 import { getWasm, readWasmOutput } from "../../core/wasm.js";
 import { openWindow, closeWindow, focusWindow, snapActiveWindow, tileAllWindows } from "../../core/windowManager.js";
 import { inspectFile } from "../inspector/inspector.js";
@@ -96,6 +98,9 @@ export function showContextMenu(x, y, items) {
   menu.style.top = `${Math.min(y, window.innerHeight - mh - 8)}px`;
 }
 
+let chmodOrigOwner = "";
+let chmodOrigGroup = "";
+
 export function openItemContextMenu(x, y, winId, state, item) {
   const items = [
     {
@@ -114,7 +119,7 @@ export function openItemContextMenu(x, y, winId, state, item) {
       label: `🔐 ${t("ctxPerms")}`,
       action: () => {
         runtime.activeFileMgrId = winId;
-        openChmodModal(item.path, item.modeInt);
+        openChmodModal(item.path, item.modeInt, item.owner || "", item.group || "");
       },
     },
     {
@@ -263,15 +268,74 @@ async function submitRenameModal() {
   refreshAllFileManagers();
 }
 
-export function openChmodModal(path, modeInt) {
+export function openChmodModal(path, modeInt, owner = "", group = "") {
   chmodTargetPath = path;
+  chmodOrigOwner = owner || "";
+  chmodOrigGroup = group || "";
   document.getElementById("chmod-target").textContent = path;
   document.querySelectorAll(".chmod-grid input[type=checkbox]").forEach((cb) => {
     const bit = Number(cb.dataset.bit);
     cb.checked = (modeInt & bit) !== 0;
   });
+  const ownerInput = document.getElementById("chmod-owner-input");
+  const groupInput = document.getElementById("chmod-group-input");
+  const recInput = document.getElementById("chmod-recursive");
+  const isSuper = getIsSuperUser();
+  if (ownerInput) {
+    ownerInput.value = chmodOrigOwner;
+    ownerInput.disabled = !isSuper;
+  }
+  if (groupInput) {
+    groupInput.value = chmodOrigGroup;
+    groupInput.disabled = !isSuper;
+  }
+  if (recInput) recInput.checked = false;
   updateChmodPreview();
+  loadChmodACL(path);
   document.getElementById("chmod-modal").style.display = "flex";
+}
+
+async function loadChmodACL(path) {
+  const listEl = document.getElementById("chmod-acl-list");
+  if (!listEl) return;
+  listEl.innerHTML = `<span style="color:var(--muted);">...</span>`;
+  try {
+    const res = await fetch(apiUrl(`/api/fs/acl?path=${encodeURIComponent(path)}`), { headers: apiHeaders() });
+    const data = await res.json();
+    if (!data.available) {
+      listEl.innerHTML = `<span style="color:var(--muted);">${escapeHtml(data.raw || "ACL bu sistemde desteklenmiyor")}</span>`;
+      return;
+    }
+    const entries = data.entries || [];
+    if (entries.length === 0) {
+      listEl.innerHTML = `<span style="color:var(--muted);">Özel ACL kuralı yok.</span>`;
+      return;
+    }
+    listEl.innerHTML = "";
+    for (const ent of entries) {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;justify-content:space-between;align-items:center;padding:2px 0;";
+      row.innerHTML = `<span><code>${escapeHtml(ent.type)}:${escapeHtml(ent.name)}</code> → <strong>${escapeHtml(ent.perms)}</strong></span>`;
+      if (getIsSuperUser()) {
+        const del = document.createElement("button");
+        del.className = "btn btn-sm btn-danger";
+        del.textContent = "×";
+        del.style.padding = "0 6px";
+        del.onclick = async () => {
+          await fetch(apiUrl("/api/fs/acl"), {
+            method: "POST",
+            headers: apiHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ path: chmodTargetPath, type: ent.type, name: ent.name, remove: true }),
+          });
+          loadChmodACL(chmodTargetPath);
+        };
+        row.appendChild(del);
+      }
+      listEl.appendChild(row);
+    }
+  } catch {
+    listEl.innerHTML = `<span style="color:var(--muted);">-</span>`;
+  }
 }
 
 function updateChmodPreview() {
@@ -291,11 +355,42 @@ function updateChmodPreview() {
 
 async function applyChmod() {
   const mode = document.getElementById("chmod-octal").textContent;
-  await fetch(apiUrl("/api/chmod"), {
+  const recursive = Boolean(document.getElementById("chmod-recursive")?.checked);
+  const res = await fetch(apiUrl("/api/chmod"), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: chmodTargetPath, mode }),
+    headers: apiHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ path: chmodTargetPath, mode, recursive }),
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    showNotification(err.error || "chmod başarısız", "error");
+    return;
+  }
+  const ownerInput = document.getElementById("chmod-owner-input");
+  const groupInput = document.getElementById("chmod-group-input");
+  const newOwner = ownerInput ? ownerInput.value.trim() : "";
+  const newGroup = groupInput ? groupInput.value.trim() : "";
+  if (getIsSuperUser() && (newOwner !== chmodOrigOwner || newGroup !== chmodOrigGroup) && (newOwner || newGroup)) {
+    if (newOwner && !validateLinuxName(newOwner, "Sahip (Owner)").ok) {
+      showNotification("Geçersiz sahip adı.", "warn");
+      return;
+    }
+    if (newGroup && !validateLinuxName(newGroup, "Grup (Group)").ok) {
+      showNotification("Geçersiz grup adı.", "warn");
+      return;
+    }
+    const cres = await fetch(apiUrl("/api/fs/chown"), {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ path: chmodTargetPath, owner: newOwner, group: newGroup, recursive }),
+    });
+    if (!cres.ok) {
+      const err = await cres.json().catch(() => ({}));
+      showNotification(err.error || "chown başarısız", "error");
+      return;
+    }
+  }
+  showNotification("İzin ve sahiplik güncellendi.", "success");
   document.getElementById("chmod-modal").style.display = "none";
   refreshAllFileManagers();
 }
@@ -467,6 +562,35 @@ export function initDesktopModule() {
     document.getElementById("chmod-modal").style.display = "none";
   };
   document.getElementById("chmod-apply").onclick = applyChmod;
+  document.getElementById("btn-toggle-chmod-acl")?.addEventListener("click", () => {
+    const w = document.getElementById("chmod-acl-wrap");
+    if (w) w.style.display = w.style.display === "none" ? "block" : "none";
+  });
+  const aclAddBtn = document.getElementById("chmod-acl-add");
+  if (aclAddBtn) {
+    aclAddBtn.onclick = async () => {
+      const type = document.getElementById("chmod-acl-type").value;
+      const name = document.getElementById("chmod-acl-name").value.trim();
+      const perms = document.getElementById("chmod-acl-perms").value;
+      if (!name) return;
+      const res = await fetch(apiUrl("/api/fs/acl"), {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ path: chmodTargetPath, type, name, perms }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showNotification(err.error || "ACL eklenemedi", "error");
+        return;
+      }
+      document.getElementById("chmod-acl-name").value = "";
+      showNotification("ACL kuralı eklendi.", "success");
+      loadChmodACL(chmodTargetPath);
+    };
+  }
+  bindLinuxNameInput(document.getElementById("chmod-owner-input"), "Sahip");
+  bindLinuxNameInput(document.getElementById("chmod-group-input"), "Grup");
+  bindLinuxNameInput(document.getElementById("chmod-acl-name"), "ACL Kullanıcı/Grup");
 
   document.getElementById("create-cancel").onclick = () => {
     document.getElementById("create-modal").style.display = "none";

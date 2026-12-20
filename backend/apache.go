@@ -136,6 +136,10 @@ func parseApacheRoutes(sites []map[string]any) []map[string]any {
 }
 
 func handleApacheStatus(w http.ResponseWriter, r *http.Request) {
+	if !isEffectiveSuperUser(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"installed": false})
+		return
+	}
 	bin := findApacheBin()
 	if bin == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"installed": false})
@@ -159,6 +163,10 @@ func handleApacheStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleApacheSite(w http.ResponseWriter, r *http.Request) {
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		p := strings.TrimSpace(r.URL.Query().Get("path"))
@@ -208,6 +216,10 @@ func handleApacheReload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
+		return
+	}
 	if out, err := runPrivileged(5*time.Second, "apache2ctl", "configtest"); err != nil {
 		writeErr(w, http.StatusBadRequest, "configtest failed: "+out)
 		return
@@ -218,10 +230,15 @@ func handleApacheReload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	logAudit(r, "apache_reload", "apache2", "reloaded")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Apache2 reloaded"})
 }
 
 func handleApacheLogs(w http.ResponseWriter, r *http.Request) {
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
+		return
+	}
 	kind := r.URL.Query().Get("kind")
 	if kind == "" {
 		kind = "error"

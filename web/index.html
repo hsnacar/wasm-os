@@ -92,7 +92,71 @@
     <div class="cc-header" data-i18n="accountsHeader">Hesaplar</div>
     <div id="account-switcher-list" class="acc-switch-list"></div>
     <div class="cc-actions">
-      <button id="pop-manage-accounts" class="btn btn-sm" data-i18n="manageAccounts">⚙ Hesapları Yönet...</button>
+      <button id="pop-manage-accounts" class="btn btn-sm" data-i18n="manageAccounts">⚙ Kullanıcıları Yönet...</button>
+      <button id="pop-logout" class="btn btn-sm btn-danger" data-i18n="logoutBtn">🚪 Oturumu Kapat</button>
+    </div>
+  </div>
+
+  <!-- OS Pre-Desktop Login / Connection Screen -->
+  <div id="os-login-screen" class="os-login-screen">
+    <div class="os-login-card">
+      <div class="os-login-brand">
+        <img src="favicon.svg" alt="WasmOS" style="width:32px;height:32px;" />
+        <div>
+          <h2 style="margin:0;font-size:18px;font-weight:600;" data-i18n="loginScreenTitle">WasmOS — Bağlantı Seç</h2>
+          <p class="subtitle" style="margin:2px 0 0;" data-i18n="loginScreenDesc">Masaüstüne geçmek için bir sunucu bağlantısı seçin.</p>
+        </div>
+      </div>
+
+      <div id="login-conn-list" class="acc-list" style="max-height:230px;overflow-y:auto;"></div>
+      <p id="login-conn-status" class="subtitle-inline" style="min-height:16px;margin:6px 0 0;"></p>
+      <p id="login-conn-error" class="warning" style="margin:4px 0;"></p>
+
+      <div class="os-login-add">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong id="login-form-title" style="font-size:12.5px;" data-i18n="addConnTitle">+ Yeni Sunucu Bağlantısı</strong>
+          <button id="btn-toggle-login-form" class="btn btn-sm" data-i18n="addConnToggleBtn">+ Ekle</button>
+        </div>
+        <div id="login-conn-form" style="display:none;margin-top:10px;">
+          <div class="acc-form-grid">
+            <div>
+              <label class="field-label" data-i18n="accNameLabel">Bağlantı Adı</label>
+              <input id="acc-name" class="modal-input" type="text" placeholder="VPS Prod" />
+            </div>
+            <div>
+              <label class="field-label" data-i18n="accTypeLabel">Tür</label>
+              <select id="acc-type" class="modal-input">
+                <option value="local">Local</option>
+                <option value="remote">Remote VPS</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" data-i18n="accPinLabel">PIN (opsiyonel)</label>
+              <input id="acc-pin" class="modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="••••" />
+            </div>
+            <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.5fr 1fr 0.7fr; gap: 8px;">
+              <div>
+                <label class="field-label" data-i18n="accHostLabel">VPS IP / Host</label>
+                <input id="acc-host" class="modal-input" type="text" placeholder="192.0.2.10" />
+              </div>
+              <div>
+                <label class="field-label" data-i18n="accSshUserLabel">SSH Kullanıcı</label>
+                <input id="acc-ssh-user" class="modal-input" type="text" placeholder="ubuntu" value="ubuntu" />
+              </div>
+              <div>
+                <label class="field-label" data-i18n="accSshPortLabel">SSH Port</label>
+                <input id="acc-ssh-port" class="modal-input" type="number" value="22" placeholder="22" />
+              </div>
+            </div>
+          </div>
+          <p id="acc-form-error" class="warning"></p>
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <button id="btn-add-account" class="btn btn-primary btn-sm" data-i18n="saveBtn">Kaydet</button>
+            <button id="btn-cancel-edit-account" class="btn btn-sm" style="display:none;" data-i18n="cancel">İptal</button>
+          </div>
+        </div>
+      </div>
+      <div id="login-db-path" class="subtitle-inline" style="font-size:11px;opacity:0.75;text-align:right;"></div>
     </div>
   </div>
 
@@ -293,8 +357,8 @@
 
   <!-- Chmod Modal -->
   <div id="chmod-modal" class="modal" style="display:none;">
-    <div class="modal-card">
-      <h3><span data-i18n="chmodTitle">İzin Düzenle</span> (<code>chmod</code>)</h3>
+    <div class="modal-card modal-wide">
+      <h3><span data-i18n="chmodTitle">İzin &amp; Sahiplik</span> (<code>chmod / chown</code>)</h3>
       <p class="subtitle"><span data-i18n="targetLabel">Hedef:</span> <code id="chmod-target"></code></p>
 
       <div class="chmod-grid">
@@ -319,6 +383,46 @@
         <code id="chmod-symbolic">rw-r--r--</code>
       </div>
       <p id="chmod-warning" class="warning"></p>
+
+      <div id="chmod-chown-wrap" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;">
+        <div>
+          <label class="field-label" for="chmod-owner-input">Sahip (Owner)</label>
+          <input id="chmod-owner-input" class="modal-input" type="text" placeholder="ubuntu" />
+        </div>
+        <div>
+          <label class="field-label" for="chmod-group-input">Grup (Group)</label>
+          <input id="chmod-group-input" class="modal-input" type="text" placeholder="ubuntu" />
+        </div>
+      </div>
+
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:10px;cursor:pointer;">
+        <input id="chmod-recursive" type="checkbox" />
+        <span>Alt klasörlere ve dosyalara uygula (<code>-R</code>)</span>
+      </label>
+
+      <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:6px;">
+        <button id="btn-toggle-chmod-acl" class="btn btn-sm" type="button" style="width:100%;justify-content:space-between;display:flex;align-items:center;">
+          <span>Gelişmiş İzinler (Linux ACL)</span><span>▾</span>
+        </button>
+        <div id="chmod-acl-wrap" style="display:none;padding-top:8px;">
+          <div id="chmod-acl-list" style="font-size:11.5px;max-height:95px;overflow:auto;margin-bottom:8px;"></div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <select id="chmod-acl-type" class="modal-input" style="width:90px;">
+              <option value="user">Kullanıcı</option>
+              <option value="group">Grup</option>
+            </select>
+            <input id="chmod-acl-name" class="modal-input" type="text" placeholder="kullanici/grup" style="flex:1;min-width:110px;" />
+            <select id="chmod-acl-perms" class="modal-input" style="width:95px;">
+              <option value="rwx">rwx (Tam)</option>
+              <option value="rw-">rw- (Oku/Yaz)</option>
+              <option value="r-x">r-x (Oku/Çalıştır)</option>
+              <option value="r--">r-- (Salt Okunur)</option>
+              <option value="---">--- (Engelle)</option>
+            </select>
+            <button id="chmod-acl-add" class="btn btn-sm" type="button">+ ACL</button>
+          </div>
+        </div>
+      </div>
 
       <div class="modal-actions">
         <button id="chmod-cancel" class="btn btn-sm" data-i18n="cancel">İptal</button>

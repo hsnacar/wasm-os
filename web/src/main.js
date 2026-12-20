@@ -2,7 +2,7 @@
 // WasmOS Entry Point (Modular ES Bootstrap)
 // ============================================================
 import { applyLanguage, getLang } from "./core/i18n.js";
-import { userProfile, setUserProfile, saveProfile, syncStateFromServer } from "./core/state.js";
+import { userProfile, setUserProfile, saveProfile, syncStateFromServer, loadServerStorageState, syncConnectionsFromLocalSQLite, getLocalDbPath, applyTheme } from "./core/state.js";
 import { initWasm } from "./core/wasm.js";
 import { updateDockState } from "./core/windowManager.js";
 
@@ -38,7 +38,11 @@ window.WasmOSProfile = {
 };
 
 window.addEventListener("DOMContentLoaded", async () => {
+  await syncConnectionsFromLocalSQLite();
+  const dbLabel = document.getElementById("login-db-path");
+  if (dbLabel) dbLabel.textContent = getLocalDbPath() ? `💾 ${getLocalDbPath()}` : "";
   await syncStateFromServer();
+  await loadServerStorageState();
 
   // 1. Mount all OS window modules via unified OsWindow + Toolbar components
   setFileManagerLauncher(createFileManagerWindow);
@@ -68,5 +72,6 @@ window.addEventListener("DOMContentLoaded", async () => {
   // 3. Finalize UI state & i18n
   updateDockState();
   applyLanguage();
+  applyTheme(userProfile.preferences?.theme || "default");
   document.documentElement.lang = getLang();
 });

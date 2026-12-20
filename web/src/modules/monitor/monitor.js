@@ -3,8 +3,9 @@
 // ============================================================
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
-import { apiUrl } from "../../core/api.js";
-import { runtime, escapeHtml, getActiveAccount } from "../../core/state.js";
+import { apiUrl, apiHeaders } from "../../core/api.js";
+import { runtime, escapeHtml, getActiveAccount, getIsSuperUser } from "../../core/state.js";
+import { showNotification } from "../../core/notify.js";
 import { getWasm, withWasmBytes, readWasmOutput, updateWasmStats } from "../../core/wasm.js";
 
 export function initMonitorModule() {
@@ -134,12 +135,14 @@ export async function loadSysInfo() {
   const hudOs = document.getElementById("hud-os");
   const hudHost = document.getElementById("hud-host");
   try {
-    const res = await fetch(apiUrl("/api/sysinfo"));
+    const res = await fetch(apiUrl("/api/sysinfo"), { headers: apiHeaders() });
     if (!res.ok) throw new Error("offline");
     const info = await res.json();
     runtime.currentUser = info.user || "user";
     runtime.currentHostname = info.hostname || "linux";
     runtime.currentRootPath = info.root || "/";
+    runtime.userGroups = info.groups || [];
+    runtime.allowedDirs = info.allowedDirs || [];
     if (pill) pill.textContent = `${info.distro} (${info.arch}) • ${runtime.currentUser}@${runtime.currentHostname}`;
     if (topUser) topUser.textContent = `${acc.name} (${runtime.currentUser})`;
     if (hudOs) hudOs.textContent = `${info.distro} (${info.arch})`;
@@ -192,11 +195,51 @@ export async function loadLiveMetrics() {
 
 export async function loadDiagnostics() {
   try {
-    const res = await fetch(apiUrl("/api/diagnostics"));
+    const res = await fetch(apiUrl("/api/diagnostics"), { headers: apiHeaders() });
     if (!res.ok) return;
     const d = await res.json();
 
-    document.getElementById("diag-procs").textContent = d.processes || "-";
+    const procsEl = document.getElementById("diag-procs");
+    const rawProcs = (d.processes || "").trim();
+    if (procsEl) {
+      if (!rawProcs) {
+        procsEl.textContent = "-";
+      } else {
+        const lines = rawProcs.split("\n");
+        let html = `<div style="font-size:11px;color:var(--muted);margin-bottom:6px;">${getIsSuperUser() ? "Tüm sistem süreçleri" : "Yalnızca kendi kullanıcı süreçleriniz"}</div>`;
+        html += `<table class="file-table" style="font-size:11.5px;"><thead><tr><th>PID</th><th>USER</th><th>CPU%</th><th>MEM%</th><th>CMD</th><th></th></tr></thead><tbody>`;
+        for (const ln of lines.slice(1)) {
+          const cols = ln.trim().split(/\s+/);
+          if (cols.length < 3) continue;
+          const pid = cols[0];
+          const usr = cols[1];
+          const cpu = cols.length >= 5 ? cols[2] : "-";
+          const mem = cols.length >= 5 ? cols[3] : "-";
+          const cmd = cols.length >= 5 ? cols.slice(4).join(" ") : cols.slice(2).join(" ");
+          html += `<tr><td><code>${escapeHtml(pid)}</code></td><td>${escapeHtml(usr)}</td><td>${escapeHtml(cpu)}</td><td>${escapeHtml(mem)}</td><td>${escapeHtml(cmd)}</td><td style="text-align:right;"><button class="btn btn-sm btn-danger mon-kill-btn" data-pid="${escapeHtml(pid)}" style="padding:1px 6px;font-size:10px;">Kill</button></td></tr>`;
+        }
+        html += `</tbody></table>`;
+        procsEl.innerHTML = html;
+        procsEl.querySelectorAll(".mon-kill-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            const pid = Number(btn.dataset.pid);
+            if (!confirm(`PID ${pid} sonlandırılsın mı?`)) return;
+            const kres = await fetch(apiUrl("/api/proc/kill"), {
+              method: "POST",
+              headers: apiHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({ pid, signal: "TERM" }),
+            });
+            if (!kres.ok) {
+              const err = await kres.json().catch(() => ({}));
+              showNotification(err.error || "Kill başarısız", "error");
+              return;
+            }
+            showNotification(`PID ${pid} sonlandırıldı.`, "success");
+            loadDiagnostics();
+          };
+        });
+      }
+    }
     document.getElementById("diag-services").textContent = d.services || "systemd yok / erişilemedi";
     document.getElementById("diag-docker").textContent = d.docker || "Docker yok / erişilemedi";
     document.getElementById("diag-disk").textContent = `${d.diskDF || ""}\n\n${d.inodeDF || ""}`.trim();

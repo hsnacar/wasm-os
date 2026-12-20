@@ -6,6 +6,16 @@ export const ACCOUNTS_STORAGE_KEY = "wasmos_accounts_v1";
 export const ACTIVE_ACCOUNT_KEY = "wasmos_active_account_v1";
 export const PROFILE_STORAGE_KEY = "wasmos_profile_v1";
 export const PROJECTS_STORAGE_KEY = "wasmos_projects_v1";
+export const DB_CONNS_STORAGE_KEY = "wasmos_db_connections_v1";
+export const LOCAL_DB_PATH_KEY = "wasmos_local_db_path";
+
+export function getLocalDbPath() {
+  return localStorage.getItem(LOCAL_DB_PATH_KEY) || "";
+}
+
+export function setLocalDbPath(p) {
+  if (p) localStorage.setItem(LOCAL_DB_PATH_KEY, p);
+}
 
 export const encoder = new TextEncoder();
 export const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -14,6 +24,8 @@ export const runtime = {
   currentUser: "user",
   currentHostname: "linux",
   currentRootPath: "/",
+  userGroups: [],
+  allowedDirs: [],
   activeFileMgrId: null,
   activeWinId: null,
   fileManagers: new Map(), // winId -> FileManager instance
@@ -28,19 +40,29 @@ export function loadAccounts() {
       if (Array.isArray(arr) && arr.length > 0) return arr;
     }
   } catch {}
-  return [
-    {
-      id: "acc-local",
-      name: "Local",
-      type: "local",
-      endpoint: "",
-      pinHash: "",
-    },
-  ];
+  return [];
 }
 
 let accountsList = loadAccounts();
-let activeAccountId = localStorage.getItem(ACTIVE_ACCOUNT_KEY) || accountsList[0].id;
+let activeAccountId = localStorage.getItem(ACTIVE_ACCOUNT_KEY) || accountsList[0]?.id || "";
+let activeLinuxUser = "";
+let superUserFlag = false;
+
+export function getActiveLinuxUser() {
+  return activeLinuxUser;
+}
+
+export function setActiveLinuxUser(u) {
+  activeLinuxUser = u || "";
+}
+
+export function getIsSuperUser() {
+  return superUserFlag;
+}
+
+export function setIsSuperUser(v) {
+  superUserFlag = Boolean(v);
+}
 
 export function getAccountsList() {
   return accountsList;
@@ -59,7 +81,7 @@ export function setActiveAccountId(id) {
 }
 
 export function getActiveAccount() {
-  return accountsList.find((a) => a.id === activeAccountId) || accountsList[0];
+  return accountsList.find((a) => a.id === activeAccountId) || accountsList[0] || { id: "", name: "Local", type: "local", endpoint: "" };
 }
 
 function profileApiUrl(path) {
@@ -71,9 +93,57 @@ function profileApiUrl(path) {
   return `${base}${path}`;
 }
 
+function localDbHeaders(extra = {}) {
+  const dbPath = getLocalDbPath();
+  return dbPath ? { ...extra, "X-Wasmos-DB": dbPath } : { ...extra };
+}
+
+export async function syncConnectionsFromLocalSQLite() {
+  try {
+    const stRes = await fetch("/api/storage/status", { headers: localDbHeaders() });
+    if (stRes.ok) {
+      const stData = await stRes.json();
+      if (stData.dbPath && !getLocalDbPath()) {
+        setLocalDbPath(stData.dbPath);
+      }
+    }
+    const res = await fetch("/api/storage/state", { headers: localDbHeaders() });
+    if (!res.ok) return false;
+    const srv = await res.json();
+    if (Array.isArray(srv.connections)) {
+      if (srv.connections.length > 0) {
+        accountsList = srv.connections;
+        if (!accountsList.some((a) => a.id === activeAccountId)) {
+          activeAccountId = accountsList[0].id;
+        }
+        localStorage.removeItem(ACCOUNTS_STORAGE_KEY);
+        localStorage.removeItem(PROJECTS_STORAGE_KEY);
+        localStorage.removeItem(PROFILE_STORAGE_KEY);
+        localStorage.removeItem(DB_CONNS_STORAGE_KEY);
+        return true;
+      }
+      if (accountsList.length === 0) {
+        return true;
+      }
+    }
+    // First-time migration: persist existing accountsList into Local SQLite
+    await fetch("/api/storage/state", {
+      method: "POST",
+      headers: localDbHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ connections: accountsList }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function saveAccounts() {
-  localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accountsList));
-  localStorage.setItem(ACTIVE_ACCOUNT_KEY, activeAccountId);
+  fetch("/api/storage/state", {
+    method: "POST",
+    headers: localDbHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ connections: accountsList }),
+  }).catch(() => {});
   saveProfile();
 }
 
@@ -108,6 +178,7 @@ const DEFAULT_PROFILE = {
   updatedAt: null,
   preferences: {
     lang: localStorage.getItem("wasmos_lang") || "tr",
+    theme: "default",
     fileManager: { viewMode: "list", sortBy: "name", sortAsc: true },
     allowedHosts: [],
   },
@@ -147,6 +218,30 @@ export function loadProfile() {
 
 export let userProfile = loadProfile();
 let profileSyncTimer = null;
+let activeStorageMode = "sqlite";
+
+export function getActiveStorageMode() {
+  return activeStorageMode;
+}
+
+export function getDbConnectionsRaw() {
+  try {
+    const raw = localStorage.getItem(DB_CONNS_STORAGE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveDbConnectionsState(conns) {
+  localStorage.setItem(DB_CONNS_STORAGE_KEY, JSON.stringify(conns || []));
+  saveProfile();
+}
+
+function storageHeaders(extra = {}) {
+  return activeLinuxUser ? { ...extra, "X-Wasmos-User": activeLinuxUser } : { ...extra };
+}
 
 export async function syncProfileToServer() {
   try {
@@ -161,10 +256,89 @@ export async function syncProfileToServer() {
         : userProfile;
     await fetch(profileApiUrl("/api/profile/state"), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: storageHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
+    if (activeStorageMode === "sqlite") {
+      await fetch(profileApiUrl("/api/storage/state"), {
+        method: "POST",
+        headers: storageHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          projects: projectsList,
+          dbConnections: getDbConnectionsRaw(),
+          preferences: userProfile.preferences,
+        }),
+      });
+    }
   } catch {}
+}
+
+export function applyTheme(theme) {
+  const t = theme === "mono" ? "mono" : "default";
+  document.documentElement.dataset.theme = t;
+  return t;
+}
+
+export function setTheme(theme) {
+  const t = applyTheme(theme);
+  userProfile.preferences.theme = t;
+  saveProfile();
+}
+
+export function getTheme() {
+  return userProfile.preferences?.theme === "mono" ? "mono" : "default";
+}
+
+export async function loadServerStorageState() {
+  try {
+    const res = await fetch(profileApiUrl("/api/storage/state"), { headers: storageHeaders() });
+    if (!res.ok) {
+      activeStorageMode = "localstorage";
+      return false;
+    }
+    const srv = await res.json();
+    activeStorageMode = srv.mode === "localstorage" ? "localstorage" : "sqlite";
+    if (activeStorageMode === "sqlite") {
+      projectsList = Array.isArray(srv.projects) ? srv.projects : [];
+      localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projectsList));
+      if (Array.isArray(srv.dbConnections)) {
+        localStorage.setItem(DB_CONNS_STORAGE_KEY, JSON.stringify(srv.dbConnections));
+      }
+      if (srv.preferences && typeof srv.preferences === "object") {
+        userProfile.preferences = { ...userProfile.preferences, ...srv.preferences };
+        applyTheme(userProfile.preferences.theme);
+        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile));
+      }
+      return true;
+    } else {
+      projectsList = loadProjects();
+    }
+    return false;
+  } catch {
+    activeStorageMode = "localstorage";
+    return false;
+  }
+}
+
+export async function switchServerStorageMode(mode) {
+  const body =
+    mode === "sqlite"
+      ? {
+          mode: "sqlite",
+          projects: projectsList,
+          dbConnections: getDbConnectionsRaw(),
+          preferences: userProfile.preferences,
+        }
+      : { mode: "localstorage" };
+  const res = await fetch(profileApiUrl("/api/storage/mode"), {
+    method: "POST",
+    headers: storageHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Storage mode change failed");
+  activeStorageMode = data.mode || mode;
+  return data;
 }
 
 export function saveProfile() {

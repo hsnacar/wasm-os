@@ -43,16 +43,21 @@ type FileEntry struct {
 	ModeInt    uint32 `json:"modeInt"`
 	PermString string `json:"permString"`
 	Owner      string `json:"owner"`
+	Group      string `json:"group"`
+	Writable   bool   `json:"writable"`
 	ModTime    int64  `json:"modTime"`
 }
 
 type SysInfo struct {
-	Hostname string `json:"hostname"`
-	User     string `json:"user"`
-	OS       string `json:"os"`
-	Arch     string `json:"arch"`
-	Distro   string `json:"distro"`
-	Root     string `json:"root"`
+	Hostname    string   `json:"hostname"`
+	User        string   `json:"user"`
+	OS          string   `json:"os"`
+	Arch        string   `json:"arch"`
+	Distro      string   `json:"distro"`
+	Root        string   `json:"root"`
+	IsSuperUser bool     `json:"isSuperUser"`
+	Groups      []string `json:"groups,omitempty"`
+	AllowedDirs []string `json:"allowedDirs,omitempty"`
 }
 
 type ListeningPort struct {
@@ -212,7 +217,23 @@ func readSSHDSummary() map[string]string {
 
 func handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	// 1. Top processes (GNU ps on Ubuntu vs BusyBox ps on Alpine)
-	procs := runReadOnlyCmd(3*time.Second, "sh", "-c", "if ps -eo pid --sort=-%cpu >/dev/null 2>&1; then ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head -n 21; else ps -o pid,user,comm | head -n 21; fi")
+	effUser := resolveEffectiveUser(r)
+	isSuper := isEffectiveSuperUser(r)
+	procs := runReadOnlyCmd(3*time.Second, "sh", "-c", "if ps -eo pid --sort=-%cpu >/dev/null 2>&1; then ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head -n 41; else ps -o pid,user,comm | head -n 41; fi")
+	if !isSuper && procs != "" {
+		lines := strings.Split(procs, "\n")
+		filtered := []string{}
+		if len(lines) > 0 {
+			filtered = append(filtered, lines[0])
+			for _, ln := range lines[1:] {
+				fields := strings.Fields(ln)
+				if len(fields) >= 2 && fields[1] == effUser {
+					filtered = append(filtered, ln)
+				}
+			}
+		}
+		procs = strings.Join(filtered, "\n")
+	}
 
 	// 2. Systemd failed & active services (if available)
 	services := ""
@@ -341,12 +362,23 @@ func handleLogTail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if source == "journalctl" {
+		if !isEffectiveSuperUser(r) {
+			writeErr(w, http.StatusForbidden, "superuser privileges required for system journal")
+			return
+		}
 		out := runReadOnlyCmd(3*time.Second, "journalctl", "-n", strconv.Itoa(linesCount), "--no-pager")
 		writeJSON(w, http.StatusOK, map[string]any{"source": source, "content": out})
 		return
 	}
 
 	clean := filepath.Clean(source)
+	if !isEffectiveSuperUser(r) {
+		userRoot := resolveUserRoot(r)
+		if clean != userRoot && !strings.HasPrefix(clean, strings.TrimRight(userRoot, "/")+"/") {
+			writeErr(w, http.StatusForbidden, "restricted user can only view logs inside home directory")
+			return
+		}
+	}
 	f, err := os.Open(clean)
 	if err != nil {
 		if os.IsPermission(err) && os.Geteuid() != 0 {
@@ -391,10 +423,37 @@ func handleLogTail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func safePath(rel string) (string, error) {
+func safePathForReq(r *http.Request, rel string) (string, error) {
+	root := resolveUserRoot(r)
 	cleaned := filepath.Clean("/" + rel)
-	target := filepath.Join(workspaceRoot, cleaned)
-	absRoot, err := filepath.Abs(workspaceRoot)
+	if !isEffectiveSuperUser(r) {
+		effUser := resolveEffectiveUser(r)
+		// Check if path targets an allowed group directory for this restricted user
+		for _, gdir := range getUserAllowedGroupDirs(effUser) {
+			absG, err := filepath.Abs(gdir)
+			if err != nil {
+				continue
+			}
+			gPrefix := absG
+			if !strings.HasSuffix(gPrefix, string(filepath.Separator)) {
+				gPrefix += string(filepath.Separator)
+			}
+			if cleaned == absG || strings.HasPrefix(cleaned, gPrefix) {
+				absTarget, err := filepath.Abs(cleaned)
+				if err == nil && (absTarget == absG || strings.HasPrefix(absTarget, gPrefix)) {
+					return absTarget, nil
+				}
+			}
+		}
+		if root != "/" && (cleaned == root || strings.HasPrefix(cleaned, strings.TrimRight(root, "/")+"/")) {
+			cleaned = strings.TrimPrefix(cleaned, root)
+			if cleaned == "" {
+				cleaned = "/"
+			}
+		}
+	}
+	target := filepath.Join(root, cleaned)
+	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
 	}
@@ -407,9 +466,13 @@ func safePath(rel string) (string, error) {
 		prefix += string(filepath.Separator)
 	}
 	if absTarget != absRoot && !strings.HasPrefix(absTarget, prefix) {
-		return "", fmt.Errorf("invalid path outside workspace")
+		return "", fmt.Errorf("invalid path outside user workspace")
 	}
 	return absTarget, nil
+}
+
+func safePath(rel string) (string, error) {
+	return safePathForReq(nil, rel)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -424,16 +487,23 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 
 func handleList(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	target, err := safePath(rel)
+	target, err := safePathForReq(r, rel)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
+	effUser := resolveEffectiveUser(r)
+	isSuper := isEffectiveSuperUser(r)
+	effGroups := map[string]bool{}
+	for _, g := range getUserGroups(effUser) {
+		effGroups[g] = true
+	}
+
 	entries, err := os.ReadDir(target)
 	if err != nil {
 		if os.IsPermission(err) && os.Geteuid() != 0 {
-			py := `import os,stat,pwd,json,sys
+			py := `import os,stat,pwd,grp,json,sys
 p=sys.argv[1]; r=sys.argv[2]
 out=[]
 for n in os.listdir(p):
@@ -444,9 +514,11 @@ for n in os.listdir(p):
  perm=stat.S_IMODE(st.st_mode)
  try: owner=pwd.getpwuid(st.st_uid).pw_name
  except: owner=str(st.st_uid)
+ try: group=grp.getgrgid(st.st_gid).gr_name
+ except: group=str(st.st_gid)
  rp=os.path.relpath(fp,r).replace(os.sep,"/")
  rp="/" if rp=="." else "/"+rp
- out.append({"name":n,"path":rp,"isDir":isdir,"size":0 if isdir else st.st_size,"modeOctal":f"{perm:04o}","modeInt":perm,"permString":stat.filemode(st.st_mode),"owner":owner,"modTime":int(st.st_mtime)})
+ out.append({"name":n,"path":rp,"isDir":isdir,"size":0 if isdir else st.st_size,"modeOctal":f"{perm:04o}","modeInt":perm,"permString":stat.filemode(st.st_mode),"owner":owner,"group":group,"writable":True,"modTime":int(st.st_mtime)})
 print(json.dumps(out))`
 			out, serr := runPrivileged(5*time.Second, "python3", "-c", py, target, workspaceRoot)
 			if serr == nil {
@@ -460,11 +532,16 @@ print(json.dumps(out))`
 				}
 			}
 		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		if os.IsPermission(err) {
+			status = http.StatusForbidden
+		}
+		writeErr(w, status, err.Error())
 		return
 	}
 
 	uidCache := map[uint32]string{}
+	gidCache := map[uint32]string{}
 	result := make([]FileEntry, 0, len(entries))
 	for _, entry := range entries {
 		info, err := entry.Info()
@@ -473,6 +550,7 @@ print(json.dumps(out))`
 		}
 		perm := info.Mode().Perm()
 		owner := "-"
+		group := "-"
 		if st, ok := info.Sys().(*syscall.Stat_t); ok {
 			if cached, exists := uidCache[st.Uid]; exists {
 				owner = cached
@@ -485,7 +563,19 @@ print(json.dumps(out))`
 				}
 				uidCache[st.Uid] = owner
 			}
+			if cachedG, exists := gidCache[st.Gid]; exists {
+				group = cachedG
+			} else {
+				gidStr := strconv.FormatUint(uint64(st.Gid), 10)
+				if g, err := user.LookupGroupId(gidStr); err == nil && g.Name != "" {
+					group = g.Name
+				} else {
+					group = gidStr
+				}
+				gidCache[st.Gid] = group
+			}
 		}
+		writable := isSuper || (owner == effUser && (perm&0200 != 0)) || (effGroups[group] && (perm&0020 != 0)) || (perm&0002 != 0)
 		relPath, _ := filepath.Rel(workspaceRoot, filepath.Join(target, entry.Name()))
 		relPath = "/" + filepath.ToSlash(relPath)
 		result = append(result, FileEntry{
@@ -497,6 +587,8 @@ print(json.dumps(out))`
 			ModeInt:    uint32(perm),
 			PermString: info.Mode().String(),
 			Owner:      owner,
+			Group:      group,
+			Writable:   writable,
 			ModTime:    info.ModTime().Unix(),
 		})
 	}
@@ -514,7 +606,7 @@ func handleFind(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "query q required")
 		return
 	}
-	target, err := safePath(rel)
+	target, err := safePathForReq(r, rel)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -605,7 +697,7 @@ func handleMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	target, err := safePath(req.Path)
+	target, err := safePathForReq(r, req.Path)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -630,7 +722,7 @@ func handleTouch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	target, err := safePath(req.Path)
+	target, err := safePathForReq(r, req.Path)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -669,12 +761,12 @@ func handleRename(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	src, err := safePath(req.OldPath)
+	src, err := safePathForReq(r, req.OldPath)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	dst, err := safePath(req.NewPath)
+	dst, err := safePathForReq(r, req.NewPath)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -712,7 +804,7 @@ func handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	target, err := safePath(req.Path)
+	target, err := safePathForReq(r, req.Path)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -744,28 +836,244 @@ func handleChmod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Path string `json:"path"`
-		Mode string `json:"mode"`
+		Path      string `json:"path"`
+		Mode      string `json:"mode"`
+		Recursive bool   `json:"recursive"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	target, err := safePath(req.Path)
+	target, err := safePathForReq(r, req.Path)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}
-	parsed, err := strconv.ParseUint(strings.TrimSpace(req.Mode), 8, 32)
-	if err != nil || parsed > 0777 {
-		writeErr(w, http.StatusBadRequest, "invalid octal mode (expected 0000-0777)")
+	modeStr := strings.TrimSpace(req.Mode)
+	parsed, err := strconv.ParseUint(modeStr, 8, 32)
+	if err != nil || parsed > 07777 {
+		writeErr(w, http.StatusBadRequest, "invalid octal mode (expected 0000-7777)")
 		return
 	}
-	if err := os.Chmod(target, os.FileMode(parsed)); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	if req.Recursive {
+		args := []string{"-R", fmt.Sprintf("%04o", parsed), target}
+		if out, rerr := runPrivileged(10*time.Second, "chmod", args...); rerr != nil {
+			writeErr(w, http.StatusInternalServerError, "chmod -R failed: "+out)
+			return
+		}
+	} else {
+		if err := os.Chmod(target, os.FileMode(parsed)); err != nil {
+			if out, rerr := runPrivileged(5*time.Second, "chmod", fmt.Sprintf("%04o", parsed), target); rerr != nil {
+				writeErr(w, http.StatusForbidden, err.Error()+" "+out)
+				return
+			}
+		}
 	}
+	logAudit(r, "fs_chmod", target, fmt.Sprintf("mode=%04o,recursive=%v", parsed, req.Recursive))
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleChown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required for chown")
+		return
+	}
+	var req struct {
+		Path      string `json:"path"`
+		Owner     string `json:"owner"`
+		Group     string `json:"group"`
+		Recursive bool   `json:"recursive"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	target, err := safePathForReq(r, req.Path)
+	if err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	owner := strings.TrimSpace(req.Owner)
+	group := strings.TrimSpace(req.Group)
+	if owner != "" && !validLinuxUserRe.MatchString(owner) {
+		writeErr(w, http.StatusBadRequest, "invalid owner")
+		return
+	}
+	if group != "" && !validLinuxUserRe.MatchString(group) {
+		writeErr(w, http.StatusBadRequest, "invalid group")
+		return
+	}
+	spec := owner
+	if group != "" {
+		spec += ":" + group
+	}
+	if spec == "" {
+		writeErr(w, http.StatusBadRequest, "owner or group required")
+		return
+	}
+	args := []string{}
+	if req.Recursive {
+		args = append(args, "-R")
+	}
+	args = append(args, spec, target)
+	if out, err := runPrivileged(10*time.Second, "chown", args...); err != nil {
+		writeErr(w, http.StatusInternalServerError, "chown failed: "+out)
+		return
+	}
+	logAudit(r, "fs_chown", target, fmt.Sprintf("spec=%s,recursive=%v", spec, req.Recursive))
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleFsACL(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		rel := r.URL.Query().Get("path")
+		target, err := safePathForReq(r, rel)
+		if err != nil {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if _, err := exec.LookPath("getfacl"); err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"available": false, "entries": []any{}, "raw": "getfacl not installed on this host"})
+			return
+		}
+		out := runReadOnlyCmd(3*time.Second, "getfacl", "-p", target)
+		entries := []map[string]string{}
+		for _, ln := range strings.Split(out, "\n") {
+			ln = strings.TrimSpace(ln)
+			if ln == "" || strings.HasPrefix(ln, "#") {
+				continue
+			}
+			parts := strings.SplitN(ln, ":", 3)
+			if len(parts) == 3 && parts[1] != "" {
+				entries = append(entries, map[string]string{
+					"type":  parts[0],
+					"name":  parts[1],
+					"perms": parts[2],
+				})
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"available": true, "entries": entries, "raw": out})
+	case http.MethodPost:
+		var req struct {
+			Path   string `json:"path"`
+			Type   string `json:"type"` // user | group
+			Name   string `json:"name"`
+			Perms  string `json:"perms"` // rwx | r-x | rw- | r-- | ---
+			Remove bool   `json:"remove"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		target, err := safePathForReq(r, req.Path)
+		if err != nil {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if !isEffectiveSuperUser(r) {
+			writeErr(w, http.StatusForbidden, "superuser privileges required for ACL changes")
+			return
+		}
+		if _, err := exec.LookPath("setfacl"); err != nil {
+			writeErr(w, http.StatusBadRequest, "setfacl not installed (install acl package)")
+			return
+		}
+		typ := "u"
+		if req.Type == "group" {
+			typ = "g"
+		}
+		name := strings.TrimSpace(req.Name)
+		if !validLinuxUserRe.MatchString(name) {
+			writeErr(w, http.StatusBadRequest, "invalid user or group name")
+			return
+		}
+		if req.Remove {
+			if out, err := runPrivileged(5*time.Second, "setfacl", "-x", typ+":"+name, target); err != nil {
+				writeErr(w, http.StatusBadRequest, "setfacl -x failed: "+out)
+				return
+			}
+			logAudit(r, "fs_acl_remove", target, typ+":"+name)
+		} else {
+			perms := strings.TrimSpace(req.Perms)
+			if perms == "" {
+				perms = "r--"
+			}
+			if out, err := runPrivileged(5*time.Second, "setfacl", "-m", typ+":"+name+":"+perms, target); err != nil {
+				writeErr(w, http.StatusBadRequest, "setfacl -m failed: "+out)
+				return
+			}
+			logAudit(r, "fs_acl_set", target, typ+":"+name+":"+perms)
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "GET or POST required")
+	}
+}
+
+func handleProcKill(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req struct {
+		PID    int    `json:"pid"`
+		Signal string `json:"signal"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PID <= 1 {
+		writeErr(w, http.StatusBadRequest, "invalid PID")
+		return
+	}
+	effUser := resolveEffectiveUser(r)
+	isSuper := isEffectiveSuperUser(r)
+	if !isSuper {
+		owner := strings.TrimSpace(runReadOnlyCmd(2*time.Second, "ps", "-p", strconv.Itoa(req.PID), "-o", "user="))
+		if owner != effUser {
+			logAudit(r, "proc_kill_denied", strconv.Itoa(req.PID), "owner="+owner)
+			writeErr(w, http.StatusForbidden, "cannot terminate another user's process")
+			return
+		}
+	}
+	sig := "-TERM"
+	if strings.ToUpper(req.Signal) == "KILL" || req.Signal == "9" {
+		sig = "-KILL"
+	}
+	if out, err := runPrivileged(3*time.Second, "kill", sig, strconv.Itoa(req.PID)); err != nil {
+		writeErr(w, http.StatusInternalServerError, "kill failed: "+out)
+		return
+	}
+	logAudit(r, "proc_kill", strconv.Itoa(req.PID), "signal="+sig)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func handleSystemAuthLogs(w http.ResponseWriter, r *http.Request) {
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required for system auth logs")
+		return
+	}
+	var out string
+	if _, err := exec.LookPath("journalctl"); err == nil {
+		out = runReadOnlyCmd(3*time.Second, "sh", "-c", "journalctl -u ssh -u sshd -n 100 --no-pager 2>/dev/null || journalctl -n 80 --no-pager 2>/dev/null")
+	}
+	if strings.TrimSpace(out) == "" {
+		for _, p := range []string{"/var/log/auth.log", "/var/log/secure", "/var/log/messages"} {
+			if _, err := os.Stat(p); err == nil {
+				out = runReadOnlyCmd(2*time.Second, "tail", "-n", "100", p)
+				if out != "" {
+					break
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(out) == "" {
+		out = "(No system auth logs found on this host)"
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
 }
 
 func handleZip(w http.ResponseWriter, r *http.Request) {
@@ -780,7 +1088,7 @@ func handleZip(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	src, err := safePath(req.Path)
+	src, err := safePathForReq(r, req.Path)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -866,7 +1174,7 @@ func handleUnzip(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	src, err := safePath(req.Path)
+	src, err := safePathForReq(r, req.Path)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -948,7 +1256,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dirRel := r.FormValue("dir")
-	targetDir, err := safePath(dirRel)
+	targetDir, err := safePathForReq(r, dirRel)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -990,7 +1298,7 @@ func handleUpload(w http.ResponseWriter, r *http.Request) {
 
 func handleFile(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	target, err := safePath(rel)
+	target, err := safePathForReq(r, rel)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1032,7 +1340,7 @@ func handleFile(w http.ResponseWriter, r *http.Request) {
 
 func handleInfo(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	target, err := safePath(rel)
+	target, err := safePathForReq(r, rel)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1078,10 +1386,7 @@ func handleInfo(w http.ResponseWriter, r *http.Request) {
 
 func handleSysInfo(w http.ResponseWriter, r *http.Request) {
 	hostname, _ := os.Hostname()
-	curUser := "unknown"
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		curUser = u.Username
-	}
+	effUser := resolveEffectiveUser(r)
 	distro := runtime.GOOS
 	if data, err := os.ReadFile("/etc/os-release"); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
@@ -1092,12 +1397,15 @@ func handleSysInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, SysInfo{
-		Hostname: hostname,
-		User:     curUser,
-		OS:       runtime.GOOS,
-		Arch:     runtime.GOARCH,
-		Distro:   distro,
-		Root:     workspaceRoot,
+		Hostname:    hostname,
+		User:        effUser,
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		Distro:      distro,
+		Root:        resolveUserRoot(r),
+		IsSuperUser: isEffectiveSuperUser(r),
+		Groups:      getUserGroups(effUser),
+		AllowedDirs: getUserAllowedGroupDirs(effUser),
 	})
 }
 
@@ -1346,10 +1654,10 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 // ============================================================
 // Terminal Execution & Autocomplete
 // ============================================================
-func execInWorkspace(cwdRel string, command string) (stdout string, stderr string, exitCode int, newCwd string) {
-	dir, err := safePath(cwdRel)
+func execInWorkspace(r *http.Request, cwdRel string, command string) (stdout string, stderr string, exitCode int, newCwd string) {
+	dir, err := safePathForReq(r, cwdRel)
 	if err != nil {
-		dir = workspaceRoot
+		dir = resolveUserRoot(r)
 	}
 	if _, err := os.Stat(dir); err != nil {
 		dir = workspaceRoot
@@ -1415,7 +1723,8 @@ func handleTermExec(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	stdout, stderr, code, newCwd := execInWorkspace(req.Cwd, req.Command)
+	stdout, stderr, code, newCwd := execInWorkspace(r, req.Cwd, req.Command)
+	logAudit(r, "term_exec", newCwd, req.Command)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stdout":   stdout,
 		"stderr":   stderr,
@@ -1475,9 +1784,9 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 	if cwdRel == "" {
 		cwdRel = "/"
 	}
-	dir, err := safePath(cwdRel)
+	dir, err := safePathForReq(r, cwdRel)
 	if err != nil {
-		dir = workspaceRoot
+		dir = resolveUserRoot(r)
 	}
 	if _, err := os.Stat(dir); err != nil {
 		dir = workspaceRoot
@@ -1502,8 +1811,28 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 			homeDir = h
 		}
 	}
-	cmd := exec.Command(shell)
-	cmd.Dir = dir
+	effUser := resolveEffectiveUser(r)
+	if uq := strings.TrimSpace(r.URL.Query().Get("user")); uq != "" && validLinuxUserRe.MatchString(uq) && isProcessSuperUser() {
+		effUser = uq
+	}
+	if effUser != currentProcessUser() && isProcessSuperUser() {
+		if info, ok := lookupUserInfo(effUser); ok && info.Home != "" {
+			if dir == workspaceRoot {
+				dir = info.Home
+			}
+		}
+	}
+	var cmd *exec.Cmd
+	if effUser != currentProcessUser() && isProcessSuperUser() {
+		if os.Geteuid() == 0 {
+			cmd = exec.Command("su", "-", effUser)
+		} else {
+			cmd = exec.Command("sudo", "-n", "-u", effUser, "-i")
+		}
+	} else {
+		cmd = exec.Command(shell)
+		cmd.Dir = dir
+	}
 	cmd.Env = append(os.Environ(),
 		"TERM=xterm-256color",
 		"HOME="+homeDir,
@@ -1841,7 +2170,7 @@ func dispatchMCPTool(name string, args map[string]any) (string, bool) {
 		if cwd == "" {
 			cwd = "/"
 		}
-		out, errOut, code, newCwd := execInWorkspace(cwd, strArg("command"))
+		out, errOut, code, newCwd := execInWorkspace(nil, cwd, strArg("command"))
 		res := fmt.Sprintf("cwd: %s\nexitCode: %d\nstdout:\n%s", newCwd, code, out)
 		if errOut != "" {
 			res += "\nstderr:\n" + errOut
@@ -2009,7 +2338,7 @@ func handleBundleImport(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		rel := strings.TrimPrefix(cleanName, "/workspace/")
-		target, err := safePath(rel)
+		target, err := safePathForReq(r, rel)
 		if err != nil {
 			continue
 		}
@@ -2084,6 +2413,10 @@ func runUfw(args ...string) (string, error) {
 }
 
 func handleUfwStatus(w http.ResponseWriter, r *http.Request) {
+	if !isEffectiveSuperUser(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"installed": false})
+		return
+	}
 	if _, err := exec.LookPath("ufw"); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"installed": false, "active": false, "rules": []any{}})
 		return
@@ -2145,6 +2478,10 @@ func handleUfwRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
+		return
+	}
 	var req struct {
 		Action string `json:"action"` // allow, deny, limit
 		Target string `json:"target"` // e.g. 80/tcp, 3000, 1.2.3.4
@@ -2203,6 +2540,10 @@ func handleUfwDelete(w http.ResponseWriter, r *http.Request) {
 func handleUfwToggle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
 		return
 	}
 	var req struct {
@@ -2371,6 +2712,10 @@ func parseNginxRoutes(siteName, sitePath string, enabled bool) []map[string]any 
 }
 
 func handleNginxStatus(w http.ResponseWriter, r *http.Request) {
+	if !isEffectiveSuperUser(r) {
+		writeJSON(w, http.StatusOK, map[string]any{"installed": false})
+		return
+	}
 	nginxBin, err := exec.LookPath("nginx")
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"installed": false})
@@ -2457,6 +2802,10 @@ func handleNginxSave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
+		return
+	}
 	var req struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
@@ -2489,6 +2838,10 @@ func handleNginxSave(w http.ResponseWriter, r *http.Request) {
 func handleNginxReload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
 		return
 	}
 	if out, err := runCmdOut(5*time.Second, "nginx", "-t"); err != nil {
@@ -2642,6 +2995,10 @@ func handleAppsUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
+		return
+	}
 	mgr := detectPkgManager()
 	var out string
 	var err error
@@ -2663,6 +3020,10 @@ func handleAppsUpdate(w http.ResponseWriter, r *http.Request) {
 func handleAppsUpgrade(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
 		return
 	}
 	mgr := detectPkgManager()
@@ -2843,6 +3204,10 @@ func handleCleanerClean(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if !isEffectiveSuperUser(r) {
+		writeErr(w, http.StatusForbidden, "superuser privileges required")
+		return
+	}
 	var req struct {
 		Target string `json:"target"`
 	}
@@ -2966,6 +3331,22 @@ func main() {
 	mux.HandleFunc("/api/vps/disconnect", handleVPSDisconnect)
 	mux.HandleFunc("/vps-tunnel/", handleVPSTunnelProxy)
 	mux.HandleFunc("/api/profile/state", handleProfileState)
+	mux.HandleFunc("/api/storage/status", handleStorageStatus)
+	mux.HandleFunc("/api/storage/mode", handleStorageMode)
+	mux.HandleFunc("/api/storage/state", handleStorageState)
+	mux.HandleFunc("/api/audit/logs", handleAuditLogs)
+	mux.HandleFunc("/api/logs/system-auth", handleSystemAuthLogs)
+	mux.HandleFunc("/api/users/list", handleUsersList)
+	mux.HandleFunc("/api/users/create", handleUsersCreate)
+	mux.HandleFunc("/api/users/delete", handleUsersDelete)
+	mux.HandleFunc("/api/users/limits", handleUserLimits)
+	mux.HandleFunc("/api/groups/list", handleGroupsList)
+	mux.HandleFunc("/api/groups/create", handleGroupsCreate)
+	mux.HandleFunc("/api/groups/member", handleGroupsMember)
+	mux.HandleFunc("/api/groups/delete", handleGroupsDelete)
+	mux.HandleFunc("/api/fs/chown", handleChown)
+	mux.HandleFunc("/api/fs/acl", handleFsACL)
+	mux.HandleFunc("/api/proc/kill", handleProcKill)
 	mux.HandleFunc("/api/bundle/export", handleBundleExport)
 	mux.HandleFunc("/api/bundle/import", handleBundleImport)
 	mux.HandleFunc("/proxy/", handleProxy)
@@ -2991,7 +3372,7 @@ func main() {
 		if strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:") {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Wasmos-User, X-Wasmos-DB")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return

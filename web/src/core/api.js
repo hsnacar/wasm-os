@@ -1,7 +1,7 @@
 // ============================================================
 // Core API Client Helper
 // ============================================================
-import { getActiveAccount } from "./state.js";
+import { getActiveAccount, getActiveLinuxUser } from "./state.js";
 
 export function apiUrl(path) {
   const acc = getActiveAccount();
@@ -12,16 +12,21 @@ export function apiUrl(path) {
   return `${base}${path}`;
 }
 
+export function apiHeaders(extra = {}) {
+  const u = getActiveLinuxUser();
+  return u ? { ...extra, "X-Wasmos-User": u } : { ...extra };
+}
+
 export async function apiJson(path, body) {
   const res = await fetch(
     apiUrl(path),
     body !== undefined
       ? {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: apiHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(body),
         }
-      : undefined
+      : { headers: apiHeaders() }
   );
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data };

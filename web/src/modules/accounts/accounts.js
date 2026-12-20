@@ -3,7 +3,9 @@
 // ============================================================
 import { createOsWindow } from "../../components/OsWindow.js";
 import { t, applyLanguage, getLang, setLang } from "../../core/i18n.js";
-import { apiUrl } from "../../core/api.js";
+import { apiUrl, apiJson } from "../../core/api.js";
+import { showNotification } from "../../core/notify.js";
+import { bindStrictIntInput, bindLinuxNameInput, bindHostInput, validateLinuxName } from "../../core/validate.js";
 import {
   runtime,
   escapeHtml,
@@ -18,6 +20,14 @@ import {
   getAllowedHosts,
   addAllowedHost,
   removeAllowedHost,
+  loadServerStorageState,
+  switchServerStorageMode,
+  getActiveStorageMode,
+  getActiveLinuxUser,
+  setActiveLinuxUser,
+  getIsSuperUser,
+  setIsSuperUser,
+  setTheme,
 } from "../../core/state.js";
 import { hashPinWithWasm } from "../../core/wasm.js";
 import { openWindow, closeWindow } from "../../core/windowManager.js";
@@ -32,11 +42,13 @@ import { checkApacheAvailability } from "../apache/apache.js";
 import { refreshUfw } from "../firewall/firewall.js";
 import { refreshApps } from "../apps/apps.js";
 import { scanDiskCleaner } from "../cleaner/cleaner.js";
+import { reloadDbConnectionsFromStorage } from "../database/database.js";
 
 let pendingSwitchAccount = null;
 let pendingDeployAccount = null;
 let pendingDeleteAccount = null;
-const accountWindowMemory = new Map(); // accountId -> string[] open window IDs
+let cachedLinuxUsers = [];
+const accountWindowMemory = new Map(); // `${connId}:${linuxUser}` -> string[] open window IDs
 
 export function initAccountsModule() {
   const body = `
@@ -52,46 +64,70 @@ export function initAccountsModule() {
       <div class="cp-content">
         <div id="cp-pane-accounts" class="mon-pane">
           <div class="monitor-card">
-            <h4 data-i18n="savedAccountsTitle">Kayıtlı Hesaplar</h4>
-            <div id="accounts-list" class="acc-list"></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <h4 style="margin:0;" data-i18n="cpLinuxUsersTitle">Sunucudaki Linux Kullanıcıları</h4>
+              <button id="btn-toggle-new-linux-user" class="btn btn-sm" type="button" style="display:none;" title="Yeni Linux Kullanıcısı">+</button>
+            </div>
+            <p class="subtitle" data-i18n="cpLinuxUsersDesc">Bağlı olduğunuz sunucudaki gerçek Linux kullanıcı hesapları. Yeni kullanıcı oluşturma yalnızca superuser (root/sudo) yetkisiyle yapılabilir.</p>
+            <div id="linux-users-list" class="acc-list" style="margin-top:8px;"></div>
           </div>
-          <div class="monitor-card">
-            <h4 id="acc-form-title" data-i18n="addAccountTitle">+ Yeni Hesap Ekle</h4>
+          <div id="cp-no-superuser-msg" class="monitor-card" style="display:none;">
+            <p class="subtitle" style="margin:0;" data-i18n="cpNoSuperUserNotice">🔒 Yeni kullanıcı oluşturmak veya silmek için bu sunucuda superuser (root/sudo) yetkisi gereklidir.</p>
+          </div>
+          <div id="cp-linux-user-form" class="monitor-card" style="display:none;">
+            <h4 data-i18n="cpNewLinuxUserTitle">+ Yeni Linux Kullanıcısı Oluştur</h4>
             <div class="acc-form-grid">
               <div>
-                <label class="field-label" data-i18n="accNameLabel">Hesap Adı</label>
-                <input id="acc-name" class="modal-input" type="text" placeholder="VPS Prod" />
+                <label class="field-label" data-i18n="cpLinuxUsernameLabel">Kullanıcı Adı</label>
+                <input id="lu-username" class="modal-input" type="text" placeholder="kampara" />
               </div>
               <div>
-                <label class="field-label" data-i18n="accTypeLabel">Tür</label>
-                <select id="acc-type" class="modal-input">
-                  <option value="local">Local</option>
-                  <option value="remote">Remote VPS</option>
+                <label class="field-label" data-i18n="cpLinuxPassLabel">Şifre</label>
+                <input id="lu-password" class="modal-input" type="password" placeholder="••••••" />
+              </div>
+              <div style="grid-column: span 2;">
+                <label class="field-label" data-i18n="cpLinuxHomeLabel">Home Klasörü (opsiyonel)</label>
+                <input id="lu-home" class="modal-input" type="text" placeholder="/home/kampara" />
+              </div>
+              <div style="grid-column: span 2;">
+                <label class="field-label" data-i18n="cpLinuxThemeLabel">Kullanıcı Teması</label>
+                <select id="lu-theme" class="modal-input">
+                  <option value="default" data-i18n="cpThemeDefaultBtn">🌑 Varsayılan (Koyu Cam)</option>
+                  <option value="mono" data-i18n="cpThemeMonoBtn">⬛ Siyah-Beyaz (Monokrom)</option>
                 </select>
               </div>
-              <div>
-                <label class="field-label" data-i18n="accPinLabel">PIN (4-6 hane, opsiyonel)</label>
-                <input id="acc-pin" class="modal-input" type="password" inputmode="numeric" maxlength="8" placeholder="••••" />
-              </div>
-              <div id="acc-vps-fields" style="grid-column: span 2; display: none; grid-template-columns: 1.5fr 1fr 0.7fr; gap: 8px;">
-                <div>
-                  <label class="field-label" data-i18n="accHostLabel">VPS IP / Host</label>
-                  <input id="acc-host" class="modal-input" type="text" placeholder="192.0.2.10" />
-                </div>
-                <div>
-                  <label class="field-label" data-i18n="accSshUserLabel">SSH Kullanıcı</label>
-                  <input id="acc-ssh-user" class="modal-input" type="text" placeholder="ubuntu" value="ubuntu" />
-                </div>
-                <div>
-                  <label class="field-label" data-i18n="accSshPortLabel">SSH Port</label>
-                  <input id="acc-ssh-port" class="modal-input" type="number" value="22" placeholder="22" />
-                </div>
+              <div style="grid-column: span 2; display:flex; align-items:center; gap:8px;">
+                <input id="lu-sudo" type="checkbox" />
+                <label for="lu-sudo" style="font-size:12px;" data-i18n="cpLinuxSudoLabel">sudo yetkisi ver</label>
               </div>
             </div>
-            <p id="acc-form-error" class="warning"></p>
-            <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;">
-              <button id="btn-add-account" class="btn btn-primary btn-sm" data-i18n="addAccountBtn">Hesap Ekle</button>
-              <button id="btn-cancel-edit-account" class="btn btn-sm" style="display:none;" data-i18n="cancel">İptal</button>
+            <p id="lu-form-error" class="warning"></p>
+            <p id="lu-form-status" class="subtitle-inline" style="min-height:14px;"></p>
+            <button id="btn-create-linux-user" class="btn btn-primary btn-sm" style="margin-top:4px;" data-i18n="cpCreateLinuxUserBtn">Kullanıcı Oluştur</button>
+          </div>
+          <div id="cp-linux-groups-card" class="monitor-card" style="margin-top:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <h4 style="margin:0;">👥 Linux Grupları &amp; Paylaşımlı Proje Klasörleri</h4>
+              <button id="btn-toggle-new-linux-group" class="btn btn-sm" type="button" style="display:none;" title="Yeni Grup">+</button>
+            </div>
+            <p class="subtitle">Aynı gruptaki kullanıcılar ortak proje klasörüne (<code>chmod 2770</code>) erişebilir; grup dışındaki kullanıcılar göremez.</p>
+            <div id="linux-groups-list" class="acc-list" style="margin-top:8px;"></div>
+            <div id="cp-linux-group-form" style="display:none;margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
+              <div class="acc-form-grid">
+                <div>
+                  <label class="field-label">Grup Adı</label>
+                  <input id="lg-name" class="modal-input" type="text" placeholder="elektriklen-dev" />
+                </div>
+                <div>
+                  <label class="field-label">Paylaşımlı Klasör (opsiyonel)</label>
+                  <input id="lg-dir" class="modal-input" type="text" placeholder="/srv/groups/elektriklen-dev" />
+                </div>
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:6px 0;cursor:pointer;">
+                <input id="lg-create-dir" type="checkbox" checked />
+                <span>Paylaşımlı grup klasörü oluştur (<code>setgid 2770</code>)</span>
+              </label>
+              <button id="btn-create-linux-group" class="btn btn-primary btn-sm" type="button">+ Grup Oluştur</button>
             </div>
           </div>
         </div>
@@ -105,6 +141,13 @@ export function initAccountsModule() {
             </div>
           </div>
           <div class="monitor-card">
+            <h4 data-i18n="cpThemeTitle">Görünüm Teması</h4>
+            <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+              <button id="cp-theme-default" class="btn btn-sm" data-i18n="cpThemeDefaultBtn">🌑 Varsayılan (Koyu Cam)</button>
+              <button id="cp-theme-mono" class="btn btn-sm" data-i18n="cpThemeMonoBtn">⬛ Siyah-Beyaz (Monokrom)</button>
+            </div>
+          </div>
+          <div class="monitor-card">
             <h4 data-i18n="cpHudTitle">Masaüstü Sistem Durumu (HUD)</h4>
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
               <button id="cp-toggle-hud" class="btn btn-sm" data-i18n="cpToggleHudBtn">HUD Göster / Gizle</button>
@@ -114,6 +157,15 @@ export function initAccountsModule() {
         </div>
 
         <div id="cp-pane-backup" class="mon-pane" style="display:none;">
+          <div class="monitor-card">
+            <h4 data-i18n="cpStorageTitle">Sunucu Depolama Modu (İzole)</h4>
+            <p class="subtitle" data-i18n="cpStorageDesc">Bu sunucunun proje kısayolları, veritabanı profilleri ve tarayıcı izinlerini tarayıcı yerine doğrudan sunucudaki SQLite veritabanında (wasmos.db) saklayabilirsiniz.</p>
+            <div id="cp-storage-info" class="subtitle-inline" style="margin:6px 0;">-</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button id="btn-storage-sqlite" class="btn btn-primary btn-sm" data-i18n="cpStorageSqliteBtn">💾 SQLite'a Geç (Bu Sunucu)</button>
+              <button id="btn-storage-local" class="btn btn-sm" data-i18n="cpStorageLocalBtn">Tarayıcı (LocalStorage)</button>
+            </div>
+          </div>
           <div class="monitor-card">
             <h4 data-i18n="backupTitle">Yedekleme (Ayarlar, Hesaplar &amp; Projeler)</h4>
             <p class="subtitle" data-i18n="backupDesc">Hesaplarınız ve projeleriniz sunucuda otomatik senkronize edilir; ayrıca JSON olarak dışa/içe aktarabilirsiniz.</p>
@@ -174,7 +226,10 @@ export function initAccountsModule() {
     titleI18n: "controlPanelTitle",
     geometry: { top: 70, left: 200, width: 680, height: 480 },
     body,
-    onOpen: () => loadMcpToolsIntoCp(),
+    onOpen: () => {
+      refreshLinuxUsersUI();
+      loadMcpToolsIntoCp();
+    },
   });
 
   document.querySelectorAll(".cp-nav-item").forEach((btn) => {
@@ -182,6 +237,8 @@ export function initAccountsModule() {
   });
   document.getElementById("cp-lang-tr").onclick = () => setLang("tr");
   document.getElementById("cp-lang-en").onclick = () => setLang("en");
+  document.getElementById("cp-theme-default").onclick = () => setTheme("default");
+  document.getElementById("cp-theme-mono").onclick = () => setTheme("mono");
   document.getElementById("cp-toggle-hud").onclick = () => {
     const hud = document.getElementById("desktop-hud");
     if (hud) hud.style.display = hud.style.display === "none" ? "flex" : "none";
@@ -249,7 +306,7 @@ export function initAccountsModule() {
     const m = document.createElement("div");
     m.id = "vps-deploy-modal";
     m.className = "modal-overlay";
-    m.style.display = "none";
+    m.style.cssText = "display:none;z-index:9500;";
     m.innerHTML = `
       <div class="modal-card" style="max-width:440px;">
         <h3 data-i18n="vpsDeployModalTitle">🚀 WasmOS Ajanı Kur & Bağlan</h3>
@@ -325,7 +382,7 @@ export function initAccountsModule() {
     const dm = document.createElement("div");
     dm.id = "acc-delete-modal";
     dm.className = "modal-overlay";
-    dm.style.display = "none";
+    dm.style.cssText = "display:none;z-index:9500;";
     dm.innerHTML = `
       <div class="modal-card" style="max-width:440px;">
         <h3 data-i18n="accDelModalTitle">Hesabı Sil</h3>
@@ -397,16 +454,106 @@ export function initAccountsModule() {
     };
   }
 
+  const pinModal = document.getElementById("pin-modal");
+  if (pinModal) pinModal.style.zIndex = "9500";
+
+  document.getElementById("btn-toggle-login-form")?.addEventListener("click", () => {
+    const f = document.getElementById("login-conn-form");
+    if (f) f.style.display = f.style.display === "none" ? "block" : "none";
+  });
+
+  document.getElementById("pop-logout")?.addEventListener("click", () => {
+    document.getElementById("account-popover").style.display = "none";
+    logoutToLoginScreen();
+  });
+
+  document.getElementById("btn-toggle-new-linux-user")?.addEventListener("click", () => {
+    const f = document.getElementById("cp-linux-user-form");
+    if (f) f.style.display = f.style.display === "none" ? "block" : "none";
+  });
+
+  document.getElementById("btn-toggle-new-linux-group")?.addEventListener("click", () => {
+    const f = document.getElementById("cp-linux-group-form");
+    if (f) f.style.display = f.style.display === "none" ? "block" : "none";
+  });
+
+  document.getElementById("btn-create-linux-user")?.addEventListener("click", async () => {
+    const username = document.getElementById("lu-username").value.trim();
+    const uCheck = validateLinuxName(username, "Kullanıcı Adı");
+    if (!uCheck.ok) {
+      document.getElementById("lu-form-error").textContent = uCheck.error;
+      showNotification(uCheck.error, "warn", "Geçersiz Giriş");
+      return;
+    }
+    const password = document.getElementById("lu-password").value;
+    const homeDir = document.getElementById("lu-home").value.trim();
+    const theme = document.getElementById("lu-theme")?.value || "default";
+    const grantSudo = document.getElementById("lu-sudo").checked;
+    const errEl = document.getElementById("lu-form-error");
+    const stEl = document.getElementById("lu-form-status");
+    errEl.textContent = "";
+    stEl.textContent = t("loading");
+    const { ok, data } = await apiJson("/api/users/create", { username, password, homeDir, grantSudo, theme });
+    if (!ok) {
+      errEl.textContent = data.error || "Failed";
+      stEl.textContent = "";
+      return;
+    }
+    document.getElementById("lu-username").value = "";
+    document.getElementById("lu-password").value = "";
+    document.getElementById("lu-home").value = "";
+    document.getElementById("lu-sudo").checked = false;
+    stEl.textContent = `✓ ${data.username}`;
+    stEl.style.color = "#3fb950";
+    const uForm = document.getElementById("cp-linux-user-form");
+    if (uForm) uForm.style.display = "none";
+    showNotification(`"${data.username}" kullanıcısı oluşturuldu.`, "success");
+    await refreshLinuxUsersUI();
+    renderAccountUI();
+  });
+
+  document.getElementById("btn-create-linux-group")?.addEventListener("click", async () => {
+    const name = document.getElementById("lg-name").value.trim();
+    const dirPath = document.getElementById("lg-dir").value.trim();
+    const createDir = Boolean(document.getElementById("lg-create-dir")?.checked);
+    const gCheck = validateLinuxName(name, "Grup Adı");
+    if (!gCheck.ok) {
+      showNotification(gCheck.error, "warn", "Geçersiz Grup Adı");
+      return;
+    }
+    const { ok, data } = await apiJson("/api/groups/create", { name, dirPath, createDir });
+    if (!ok) {
+      showNotification(data.error || "Grup oluşturulamadı", "error");
+      return;
+    }
+    document.getElementById("lg-name").value = "";
+    document.getElementById("lg-dir").value = "";
+    const gForm = document.getElementById("cp-linux-group-form");
+    if (gForm) gForm.style.display = "none";
+    showNotification(`"${name}" grubu oluşturuldu.`, "success");
+    await refreshLinuxGroupsUI();
+  });
+
+  // Live input validation bindings
+  bindStrictIntInput(document.getElementById("acc-ssh-port"), { min: 1, max: 65535, label: "SSH Portu" });
+  bindStrictIntInput(document.getElementById("acc-pin"), { min: 0, max: 99999999, allowEmpty: true, label: "PIN" });
+  bindHostInput(document.getElementById("acc-host"), "VPS IP / Host");
+  bindLinuxNameInput(document.getElementById("lu-username"), "Kullanıcı Adı");
+  bindLinuxNameInput(document.getElementById("lg-name"), "Grup Adı");
+  bindLinuxNameInput(document.getElementById("acc-ssh-user"), "SSH Kullanıcısı");
+
   const resetAccountForm = () => {
     editingAccountId = null;
     document.getElementById("acc-name").value = "";
     document.getElementById("acc-host").value = "";
     document.getElementById("acc-pin").value = "";
     document.getElementById("acc-form-error").textContent = "";
-    const titleEl = document.getElementById("acc-form-title");
-    if (titleEl) titleEl.textContent = t("addAccountTitle");
-    document.getElementById("btn-add-account").textContent = t("addAccountBtn");
+    const titleEl = document.getElementById("login-form-title");
+    if (titleEl) titleEl.textContent = t("addConnTitle");
+    document.getElementById("btn-add-account").textContent = t("saveBtn");
     document.getElementById("btn-cancel-edit-account").style.display = "none";
+    const f = document.getElementById("login-conn-form");
+    if (f) f.style.display = "none";
   };
 
   document.getElementById("btn-cancel-edit-account").onclick = resetAccountForm;
@@ -480,6 +627,29 @@ export function initAccountsModule() {
     if (e.key === "Enter") submitPinVerify();
   });
 
+  document.getElementById("btn-storage-sqlite").onclick = async () => {
+    const infoEl = document.getElementById("cp-storage-info");
+    try {
+      const res = await switchServerStorageMode("sqlite");
+      infoEl.textContent = `✓ SQLite aktif (${res.dbPath})`;
+      infoEl.style.color = "#3fb950";
+    } catch (err) {
+      infoEl.textContent = err.message;
+      infoEl.style.color = "#f85149";
+    }
+  };
+  document.getElementById("btn-storage-local").onclick = async () => {
+    const infoEl = document.getElementById("cp-storage-info");
+    try {
+      await switchServerStorageMode("localstorage");
+      infoEl.textContent = "✓ LocalStorage aktif";
+      infoEl.style.color = "#8b949e";
+    } catch (err) {
+      infoEl.textContent = err.message;
+      infoEl.style.color = "#f85149";
+    }
+  };
+
   document.getElementById("btn-export-backup").onclick = () => {
     const json = exportFullBackup();
     const blob = new Blob([json], { type: "application/json" });
@@ -517,59 +687,45 @@ export function initAccountsModule() {
     e.target.value = "";
   };
 
+  renderLoginConnections();
   renderAccountUI();
 }
 
-export function renderAccountUI() {
+export function renderLoginConnections() {
+  const list = document.getElementById("login-conn-list");
+  if (!list) return;
   const accountsList = getAccountsList();
-  const active = getActiveAccount();
-  const switcher = document.getElementById("account-switcher-list");
-  const list = document.getElementById("accounts-list");
-  if (!switcher || !list) return;
-
-  switcher.innerHTML = "";
   list.innerHTML = "";
 
-  for (const acc of accountsList) {
-    const isCur = acc.id === active.id;
-    const swBtn = document.createElement("button");
-    swBtn.className = `acc-switch-item ${isCur ? "current" : ""}`;
-    swBtn.innerHTML = `<span>${isCur ? "●" : "○"} ${escapeHtml(acc.name)}</span><span>${acc.pinHash ? "🔒 " : ""}${acc.type}</span>`;
-    swBtn.onclick = () => {
-      document.getElementById("account-popover").style.display = "none";
-      if (!isCur) requestSwitchAccount(acc);
-    };
-    switcher.appendChild(swBtn);
+  if (accountsList.length === 0) {
+    list.innerHTML = `<div class="empty" style="padding:12px;">${t("noConnectionsYet")}</div>`;
+    const form = document.getElementById("login-conn-form");
+    if (form) form.style.display = "block";
+    return;
+  }
 
+  for (const acc of accountsList) {
     const row = document.createElement("div");
     row.className = "acc-row";
     const metaText =
       acc.type === "remote" && acc.vpsHost
         ? `${escapeHtml(acc.sshUser || "ubuntu")}@${escapeHtml(acc.vpsHost)}:${acc.sshPort || 22}`
         : `${acc.type} • ${escapeHtml(acc.endpoint || window.location.origin)}`;
-    const sshCmd =
-      acc.type === "remote" && acc.vpsHost
-        ? `ssh -N -L ${acc.tunnelPort || 9090}:127.0.0.1:18080 ${acc.sshUser || "ubuntu"}@${acc.vpsHost}`
-        : "";
     row.innerHTML = `
       <div>
         <div><strong>${escapeHtml(acc.name)}</strong> ${acc.pinHash ? "🔒" : ""}</div>
         <div class="acc-row-meta">${metaText}</div>
       </div>
       <div style="display:flex;gap:6px;">
-        ${sshCmd ? `<button class="btn btn-sm acc-ssh-copy" title="${escapeHtml(sshCmd)}">SSH</button>` : ""}
-        <button class="btn btn-sm acc-edit-btn">${t("editBtn")}</button>
-        ${isCur ? `<span class="perm-badge" style="color:#3fb950;">${t("activeTag")}</span>` : `<button class="btn btn-sm acc-sw-btn">${t("switchBtn")}</button>`}
-        ${accountsList.length > 1 ? `<button class="btn btn-sm btn-danger acc-del-btn">${t("deleteBtn")}</button>` : ""}
+        <button class="btn btn-sm btn-primary conn-go-btn">${t("dbConnectBtn")}</button>
+        <button class="btn btn-sm conn-edit-btn">${t("editBtn")}</button>
+        ${accountsList.length > 1 ? `<button class="btn btn-sm btn-danger conn-del-btn">${t("deleteBtn")}</button>` : ""}
       </div>
     `;
-    row.querySelector(".acc-ssh-copy")?.addEventListener("click", async (e) => {
-      try { await navigator.clipboard.writeText(sshCmd); } catch {}
-      e.target.textContent = "✓";
-      setTimeout(() => { e.target.textContent = "SSH"; }, 1400);
-    });
-    row.querySelector(".acc-edit-btn")?.addEventListener("click", () => {
+    row.querySelector(".conn-go-btn").onclick = () => requestSwitchAccount(acc);
+    row.querySelector(".conn-edit-btn").onclick = () => {
       editingAccountId = acc.id;
+      document.getElementById("login-conn-form").style.display = "block";
       document.getElementById("acc-name").value = acc.name || "";
       document.getElementById("acc-type").value = acc.type || "local";
       const isRemote = acc.type === "remote";
@@ -580,18 +736,16 @@ export function renderAccountUI() {
         document.getElementById("acc-ssh-port").value = acc.sshPort || 22;
       }
       document.getElementById("acc-pin").value = "";
-      const titleEl = document.getElementById("acc-form-title");
+      const titleEl = document.getElementById("login-form-title");
       if (titleEl) titleEl.textContent = t("editAccountTitle");
-      document.getElementById("btn-add-account").textContent = t("saveBtn");
       document.getElementById("btn-cancel-edit-account").style.display = "inline-flex";
-    });
-    row.querySelector(".acc-sw-btn")?.addEventListener("click", () => requestSwitchAccount(acc));
-    row.querySelector(".acc-del-btn")?.addEventListener("click", () => {
+    };
+    row.querySelector(".conn-del-btn")?.addEventListener("click", () => {
       if (acc.type === "remote" && acc.vpsHost) {
         pendingDeleteAccount = acc;
         const dm = document.getElementById("acc-delete-modal");
         document.getElementById("acc-del-desc").textContent =
-          `"${acc.name}" (${acc.sshUser || "ubuntu"}@${acc.vpsHost}) hesabını silerken sunucudaki WasmOS ajanını da kaldırmak ister misiniz?`;
+          `"${acc.name}" (${acc.sshUser || "ubuntu"}@${acc.vpsHost}) bağlantısını silerken sunucudaki WasmOS ajanını da kaldırmak ister misiniz?`;
         document.getElementById("acc-del-status").textContent = "";
         document.getElementById("acc-del-error").textContent = "";
         dm.style.display = "flex";
@@ -601,10 +755,232 @@ export function renderAccountUI() {
       setAccountsList(next);
       if (getActiveAccountId() === acc.id) setActiveAccountId(next[0].id);
       saveAccounts();
-      renderAccountUI();
+      renderLoginConnections();
     });
     list.appendChild(row);
   }
+}
+
+export async function refreshLinuxUsersUI() {
+  const list = document.getElementById("linux-users-list");
+  const form = document.getElementById("cp-linux-user-form");
+  const notice = document.getElementById("cp-no-superuser-msg");
+  const { ok, data } = await apiJson("/api/users/list");
+  if (!ok) {
+    if (list) list.innerHTML = `<div class="empty">-</div>`;
+    return;
+  }
+  setIsSuperUser(Boolean(data.isSuperUser));
+  if (!getActiveLinuxUser() && data.effectiveUser) {
+    setActiveLinuxUser(data.effectiveUser);
+  }
+  cachedLinuxUsers = data.users || [];
+
+  const toggleBtn = document.getElementById("btn-toggle-new-linux-user");
+  if (toggleBtn) toggleBtn.style.display = getIsSuperUser() ? "inline-flex" : "none";
+  if (form && !getIsSuperUser()) form.style.display = "none";
+  if (notice) notice.style.display = getIsSuperUser() ? "none" : "block";
+  if (!list) return;
+
+  list.innerHTML = "";
+  const activeUser = getActiveLinuxUser() || data.effectiveUser;
+  for (const u of cachedLinuxUsers) {
+    const isCur = u.username === activeUser;
+    const row = document.createElement("div");
+    row.className = "acc-row";
+    row.innerHTML = `
+      <div>
+        <div><strong>${escapeHtml(u.username)}</strong> ${u.isSudo ? `<span class="perm-badge" style="color:#d2a8ff;">sudo</span>` : ""}</div>
+        <div class="acc-row-meta">UID ${u.uid} • ${escapeHtml(u.home || "-")}</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        ${isCur ? `<span class="perm-badge" style="color:#3fb950;">${t("activeTag")}</span>` : getIsSuperUser() ? `<button class="btn btn-sm lu-sw-btn">${t("switchBtn")}</button>` : ""}
+        ${getIsSuperUser() ? `<button class="btn btn-sm lu-quota-btn" title="Disk/RAM/CPU Kotası">Kota</button>` : ""}
+        ${getIsSuperUser() && u.username !== "root" && u.username !== data.processUser ? `<button class="btn btn-sm btn-danger lu-del-btn">${t("deleteBtn")}</button>` : ""}
+      </div>
+    `;
+    row.querySelector(".lu-sw-btn")?.addEventListener("click", () => switchLinuxUserOnCurrentServer(u.username));
+    row.querySelector(".lu-quota-btn")?.addEventListener("click", async () => {
+      const lres = await fetch(apiUrl(`/api/users/limits?user=${encodeURIComponent(u.username)}`), { headers: apiHeaders() });
+      const cur = await lres.json().catch(() => ({}));
+      const diskStr = prompt(`${u.username} — Disk Kotası (MB, 0 = sınırsız) [Kullanılan: ${cur.diskUsedMB || 0} MB]:`, String(cur.diskMB || 0));
+      if (diskStr === null) return;
+      const memStr = prompt(`${u.username} — RAM Limiti (MB, 0 = sınırsız):`, String(cur.memMB || 0));
+      if (memStr === null) return;
+      const cpuStr = prompt(`${u.username} — CPU Limiti (%, 0 = sınırsız):`, String(cur.cpuPct || 0));
+      if (cpuStr === null) return;
+      const sres = await apiJson("/api/users/limits", {
+        username: u.username,
+        diskMB: Number(diskStr) || 0,
+        memMB: Number(memStr) || 0,
+        cpuPct: Number(cpuStr) || 0,
+      });
+      if (!sres.ok) showNotification(sres.data.error || "Kota kaydedilemedi", "error");
+      else showNotification(`${u.username} kotaları güncellendi.`, "success");
+    });
+    row.querySelector(".lu-del-btn")?.addEventListener("click", async () => {
+      if (!confirm(`"${u.username}" Linux kullanıcısı sunucudan silinsin mi?`)) return;
+      const res = await apiJson("/api/users/delete", { username: u.username, removeHome: false });
+      if (!res.ok) {
+        showNotification(res.data.error || "Delete failed", "error");
+        return;
+      }
+      if (getActiveLinuxUser() === u.username) {
+        await switchLinuxUserOnCurrentServer(data.processUser);
+      } else {
+        await refreshLinuxUsersUI();
+        renderAccountUI();
+      }
+    });
+    list.appendChild(row);
+  }
+  await refreshLinuxGroupsUI();
+}
+
+export async function refreshLinuxGroupsUI() {
+  const list = document.getElementById("linux-groups-list");
+  const form = document.getElementById("cp-linux-group-form");
+  if (!list) return;
+  const toggleGrpBtn = document.getElementById("btn-toggle-new-linux-group");
+  if (toggleGrpBtn) toggleGrpBtn.style.display = getIsSuperUser() ? "inline-flex" : "none";
+  if (form && !getIsSuperUser()) form.style.display = "none";
+  try {
+    const res = await fetch(apiUrl("/api/groups/list"), { headers: apiHeaders() });
+    if (!res.ok) {
+      list.innerHTML = `<div class="empty">-</div>`;
+      return;
+    }
+    const data = await res.json();
+    const groups = data.groups || [];
+    if (groups.length === 0) {
+      list.innerHTML = `<div class="empty">Grup bulunamadı.</div>`;
+      return;
+    }
+    list.innerHTML = "";
+    for (const g of groups) {
+      const row = document.createElement("div");
+      row.className = "acc-row";
+      const membersTxt = (g.members || []).length > 0 ? g.members.join(", ") : "-";
+      const dirsTxt = (g.dirs || []).length > 0 ? g.dirs.join(", ") : "-";
+      row.innerHTML = `
+        <div>
+          <div><strong>${escapeHtml(g.name)}</strong> <span class="perm-badge">GID ${g.gid}</span></div>
+          <div class="acc-row-meta">Üyeler: ${escapeHtml(membersTxt)} • Klasörler: ${escapeHtml(dirsTxt)}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${getIsSuperUser() ? `<button class="btn btn-sm lg-add-mem-btn">+ Üye</button>` : ""}
+          ${getIsSuperUser() ? `<button class="btn btn-sm lg-rem-mem-btn">- Üye</button>` : ""}
+          ${getIsSuperUser() && !["root", "sudo", "wheel", "admin"].includes(g.name) ? `<button class="btn btn-sm btn-danger lg-del-btn">Sil</button>` : ""}
+        </div>
+      `;
+      row.querySelector(".lg-add-mem-btn")?.addEventListener("click", async () => {
+        const username = prompt(`"${g.name}" grubuna eklenecek Linux kullanıcısı:`);
+        if (!username) return;
+        const r = await apiJson("/api/groups/member", { group: g.name, username: username.trim(), action: "add" });
+        if (!r.ok) showNotification(r.data.error || "Eklenemedi", "error");
+        else { showNotification(`${username.trim()} → ${g.name} eklendi.`, "success"); refreshLinuxGroupsUI(); }
+      });
+      row.querySelector(".lg-rem-mem-btn")?.addEventListener("click", async () => {
+        const username = prompt(`"${g.name}" grubundan çıkarılacak Linux kullanıcısı:`);
+        if (!username) return;
+        const r = await apiJson("/api/groups/member", { group: g.name, username: username.trim(), action: "remove" });
+        if (!r.ok) showNotification(r.data.error || "Çıkarılamadı", "error");
+        else { showNotification(`${username.trim()} ← ${g.name} çıkarıldı.`, "success"); refreshLinuxGroupsUI(); }
+      });
+      row.querySelector(".lg-del-btn")?.addEventListener("click", async () => {
+        if (!confirm(`"${g.name}" grubu silinsin mi?`)) return;
+        const r = await apiJson("/api/groups/delete", { name: g.name });
+        if (!r.ok) showNotification(r.data.error || "Silinemedi", "error");
+        else { showNotification(`${g.name} grubu silindi.`, "success"); refreshLinuxGroupsUI(); }
+      });
+      list.appendChild(row);
+    }
+  } catch {
+    list.innerHTML = `<div class="empty">-</div>`;
+  }
+}
+
+export function renderAccountUI() {
+  renderLoginConnections();
+  const active = getActiveAccount();
+  const activeUser = getActiveLinuxUser() || active.sshUser || "user";
+  const topUser = document.getElementById("topbar-user");
+  if (topUser) topUser.textContent = `${activeUser}@${active.name}`;
+
+  const switcher = document.getElementById("account-switcher-list");
+  if (!switcher) return;
+  switcher.innerHTML = "";
+
+  const usersToShow = getIsSuperUser() && cachedLinuxUsers.length > 0
+    ? cachedLinuxUsers
+    : [{ username: activeUser, isSudo: getIsSuperUser() }];
+
+  for (const u of usersToShow) {
+    const isCur = u.username === activeUser;
+    const swBtn = document.createElement("button");
+    swBtn.className = `acc-switch-item ${isCur ? "current" : ""}`;
+    swBtn.innerHTML = `<span>${isCur ? "●" : "○"} ${escapeHtml(u.username)}</span><span>${u.isSudo ? "sudo" : "user"}</span>`;
+    swBtn.onclick = () => {
+      document.getElementById("account-popover").style.display = "none";
+      if (!isCur && getIsSuperUser()) switchLinuxUserOnCurrentServer(u.username);
+    };
+    switcher.appendChild(swBtn);
+  }
+}
+
+function syncRestrictedAppsVisibility() {
+  const activeU = getActiveLinuxUser();
+  const uObj = cachedLinuxUsers.find((u) => u.username === activeU);
+  const isEffSuper = uObj ? Boolean(uObj.isSudo) : getIsSuperUser();
+  ["win-ufw", "win-apps", "win-cleaner"].forEach((winId) => {
+    const icon = document.querySelector(`.desktop-icon[data-open="${winId}"]`);
+    const dock = document.querySelector(`.dock-item[data-dock="${winId}"]`);
+    if (icon) icon.style.display = isEffSuper ? "flex" : "none";
+    if (dock) dock.style.display = isEffSuper ? "flex" : "none";
+    if (!isEffSuper && document.getElementById(winId)?.style.display !== "none") {
+      closeWindow(winId);
+    }
+  });
+}
+
+async function switchLinuxUserOnCurrentServer(username) {
+  const acc = getActiveAccount();
+  const prevKey = `${acc.id}:${getActiveLinuxUser()}`;
+  const openIds = Array.from(document.querySelectorAll(".os-window"))
+    .filter((w) => w.style.display !== "none" && w.id !== "win-accounts")
+    .map((w) => w.id);
+  accountWindowMemory.set(prevKey, openIds);
+  openIds.forEach((id) => closeWindow(id));
+
+  setActiveLinuxUser(username);
+  await loadSysInfo();
+  await refreshLinuxUsersUI();
+  syncRestrictedAppsVisibility();
+  renderAccountUI();
+  await loadServerStorageState();
+  reloadDbConnectionsFromStorage();
+  renderDesktopProjects();
+  renderAllowedHostsUI();
+  refreshStorageInfo();
+  syncAccountTermCwd();
+  await checkNginxAvailability();
+  await checkApacheAvailability();
+  runtime.fileManagers.forEach((fm) => fm.refresh());
+
+  const nextKey = `${acc.id}:${username}`;
+  (accountWindowMemory.get(nextKey) || []).forEach((id) => openWindow(id));
+}
+
+function logoutToLoginScreen() {
+  Array.from(document.querySelectorAll(".os-window")).forEach((w) => {
+    if (w.style.display !== "none") closeWindow(w.id);
+  });
+  setActiveLinuxUser("");
+  setIsSuperUser(false);
+  cachedLinuxUsers = [];
+  const login = document.getElementById("os-login-screen");
+  if (login) login.style.display = "flex";
+  renderLoginConnections();
 }
 
 function requestSwitchAccount(acc) {
@@ -635,17 +1011,14 @@ function openVpsDeployModal(acc) {
 }
 
 async function applyAccountSwitch(acc) {
-  const prevId = getActiveAccountId();
-  if (prevId && prevId !== acc.id) {
-    const openIds = Array.from(document.querySelectorAll(".os-window"))
-      .filter((w) => w.style.display !== "none" && w.id !== "win-accounts")
-      .map((w) => w.id);
-    accountWindowMemory.set(prevId, openIds);
-    openIds.forEach((id) => closeWindow(id));
-  }
+  const loginSt = document.getElementById("login-conn-status");
+  const loginErr = document.getElementById("login-conn-error");
+  if (loginErr) loginErr.textContent = "";
+  if (loginSt) loginSt.textContent = t("loading");
+
   setActiveAccountId(acc.id);
+  setActiveLinuxUser("");
   saveAccounts();
-  renderAccountUI();
   const topUser = document.getElementById("topbar-user");
   if (topUser) topUser.textContent = `${acc.name} (...)`;
   let online = await loadSysInfo();
@@ -672,25 +1045,34 @@ async function applyAccountSwitch(acc) {
     } catch {}
   }
   if (!online && acc.type === "remote" && acc.vpsHost) {
+    if (loginSt) loginSt.textContent = "";
     openVpsDeployModal(acc);
+    return;
   }
+  if (!online) {
+    if (loginErr) loginErr.textContent = "Server unreachable";
+    if (loginSt) loginSt.textContent = "";
+    return;
+  }
+
+  await refreshLinuxUsersUI();
+  syncRestrictedAppsVisibility();
+  renderAccountUI();
   await loadLiveMetrics();
   await loadListeningPorts();
-  syncAccountTermCwd();
+  await loadServerStorageState();
+  reloadDbConnectionsFromStorage();
   renderDesktopProjects();
+  renderAllowedHostsUI();
+  refreshStorageInfo();
+  syncAccountTermCwd();
   await checkNginxAvailability();
   await checkApacheAvailability();
-  const savedWins = accountWindowMemory.get(acc.id) || [];
-  savedWins.forEach((id) => openWindow(id));
-  await checkNginxAvailability();
-  await checkApacheAvailability();
-  if (document.getElementById("win-ufw")?.style.display !== "none") refreshUfw();
-  if (document.getElementById("win-apps")?.style.display !== "none") refreshApps();
-  if (document.getElementById("win-cleaner")?.style.display !== "none") scanDiskCleaner();
   runtime.fileManagers.forEach((fm) => fm.refresh());
-  if (document.getElementById("win-monitor").style.display !== "none") {
-    loadDiagnostics();
-  }
+
+  if (loginSt) loginSt.textContent = "";
+  const loginScreen = document.getElementById("os-login-screen");
+  if (loginScreen) loginScreen.style.display = "none";
 }
 
 export function switchCpSection(section) {
@@ -701,8 +1083,28 @@ export function switchCpSection(section) {
     const el = document.getElementById(`cp-pane-${s}`);
     if (el) el.style.display = s === section ? "flex" : "none";
   });
+  if (section === "accounts") refreshLinuxUsersUI();
   if (section === "browserPerms") renderAllowedHostsUI();
+  if (section === "backup") refreshStorageInfo();
   if (section === "mcp") loadMcpToolsIntoCp();
+}
+
+async function refreshStorageInfo() {
+  const infoEl = document.getElementById("cp-storage-info");
+  if (!infoEl) return;
+  try {
+    const res = await fetch(apiUrl("/api/storage/status"));
+    if (!res.ok) {
+      infoEl.textContent = getActiveStorageMode();
+      return;
+    }
+    const d = await res.json();
+    const kb = ((d.sizeBytes || 0) / 1024).toFixed(1);
+    infoEl.textContent = `${(d.mode || "localstorage").toUpperCase()} • ${d.dbPath} (${kb} KB) • ${d.counts?.projects || 0} proje, ${d.counts?.dbConnections || 0} DB`;
+    infoEl.style.color = d.mode === "sqlite" ? "#3fb950" : "#8b949e";
+  } catch {
+    infoEl.textContent = "-";
+  }
 }
 
 function renderAllowedHostsUI() {

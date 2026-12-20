@@ -4,7 +4,7 @@
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { apiUrl } from "../../core/api.js";
-import { getActiveAccountId, userProfile } from "../../core/state.js";
+import { getActiveAccountId, getActiveLinuxUser, userProfile } from "../../core/state.js";
 
 const tabs = []; // { id, title, term, fitAddon, ws, pane }
 let activeTabId = null;
@@ -17,7 +17,9 @@ function getInitialCwd() {
 }
 
 function buildWsUrl(cwd) {
-  const httpPath = apiUrl(`/api/term/ws?cwd=${encodeURIComponent(cwd)}`);
+  const u = getActiveLinuxUser();
+  const userQ = u ? `&user=${encodeURIComponent(u)}` : "";
+  const httpPath = apiUrl(`/api/term/ws?cwd=${encodeURIComponent(cwd)}${userQ}`);
   const full = httpPath.startsWith("http")
     ? httpPath
     : `${window.location.origin}${httpPath}`;

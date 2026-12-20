@@ -3,7 +3,7 @@
 // ============================================================
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
-import { apiUrl } from "../../core/api.js";
+import { apiUrl, apiHeaders } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
 import { escapeHtml, formatBytes } from "../../core/state.js";
 import { openWindow } from "../../core/windowManager.js";
@@ -75,19 +75,24 @@ export async function loadLogSources() {
     const data = await res.json();
     const sources = data.sources || [];
     sel.innerHTML = "";
+    const auditOpt = document.createElement("option");
+    auditOpt.value = "__audit__";
+    auditOpt.textContent = "🕵️ İşlem Geçmişi (Audit Log)";
+    sel.appendChild(auditOpt);
+    const sysAuthOpt = document.createElement("option");
+    sysAuthOpt.value = "__sysauth__";
+    sysAuthOpt.textContent = "🛡️ Sistem & Yetki Denetimi (Auth / Sudo)";
+    sel.appendChild(sysAuthOpt);
     for (const s of sources) {
       const opt = document.createElement("option");
       opt.value = s.path;
       opt.textContent = s.size ? `${s.label} (${formatBytes(s.size)})` : s.label;
       sel.appendChild(opt);
     }
-    if (sources.length > 0 && !currentLogSource) {
-      currentLogSource = sources[0].path;
+    if (!currentLogSource) {
+      currentLogSource = sources.length > 0 ? sources[0].path : "__audit__";
       sel.value = currentLogSource;
       fetchLogTail();
-    } else if (sources.length === 0) {
-      document.getElementById("log-output").innerHTML =
-        `<div class="empty">Okunabilir log kaynağı bulunamadı — özel dosya yolu girebilirsiniz.</div>`;
     }
   } catch {}
 }
@@ -95,7 +100,31 @@ export async function loadLogSources() {
 export async function fetchLogTail() {
   if (!currentLogSource) return;
   try {
-    const res = await fetch(apiUrl(`/api/logs/tail?source=${encodeURIComponent(currentLogSource)}&lines=200`));
+    if (currentLogSource === "__audit__") {
+      const res = await fetch(apiUrl("/api/audit/logs"), { headers: apiHeaders() });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById("log-output").innerHTML = `<div class="log-line log-err">${escapeHtml(data.error || "Error")}</div>`;
+        return;
+      }
+      currentLogRaw = (data.lines || []).join("\n");
+      renderLogLines();
+      document.getElementById("log-status-left").textContent = data.source || "audit_logs";
+      return;
+    }
+    if (currentLogSource === "__sysauth__") {
+      const res = await fetch(apiUrl("/api/logs/system-auth"), { headers: apiHeaders() });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById("log-output").innerHTML = `<div class="log-line log-err">${escapeHtml(data.error || "Error")}</div>`;
+        return;
+      }
+      currentLogRaw = (data.lines || []).join("\n");
+      renderLogLines();
+      document.getElementById("log-status-left").textContent = "system_auth (journalctl / auth.log)";
+      return;
+    }
+    const res = await fetch(apiUrl(`/api/logs/tail?source=${encodeURIComponent(currentLogSource)}&lines=200`), { headers: apiHeaders() });
     const data = await res.json();
     if (!res.ok) {
       document.getElementById("log-output").innerHTML = `<div class="log-line log-err">${escapeHtml(data.error || "Error")}</div>`;

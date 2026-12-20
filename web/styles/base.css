@@ -69,3 +69,209 @@ body {
   color: #ffffff;
 }
 
+
+/* High-Contrast Monochrome Black & White Theme (for monochrome/sysadmin monitors) */
+:root[data-theme="mono"] {
+  --bg: #000000;
+  --win-bg: #050505;
+  --win-header: #0d0d0d;
+  --border: rgba(255, 255, 255, 0.42);
+  --text: #ffffff;
+  --muted: #b5b5b5;
+  --accent: #ffffff;
+  --wasm: #ffffff;
+  --linux: #ffffff;
+  --danger: #ffffff;
+  --warn: #d9d9d9;
+}
+
+:root[data-theme="mono"] body {
+  background: #000000;
+}
+
+:root[data-theme="mono"] .os-topbar,
+:root[data-theme="mono"] .os-dock,
+:root[data-theme="mono"] .control-center,
+:root[data-theme="mono"] .desktop-hud,
+:root[data-theme="mono"] .os-window,
+:root[data-theme="mono"] .modal-card,
+:root[data-theme="mono"] .os-login-card {
+  background: #050505;
+  backdrop-filter: none;
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
+}
+
+:root[data-theme="mono"] .btn {
+  background: #0f0f0f;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+}
+
+:root[data-theme="mono"] .btn:hover {
+  background: #222222;
+  border-color: #ffffff;
+}
+
+:root[data-theme="mono"] .btn-primary {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+  font-weight: 600;
+}
+
+:root[data-theme="mono"] .btn-primary:hover {
+  background: #e5e5e5;
+}
+
+:root[data-theme="mono"] .btn-danger {
+  background: #000000;
+  color: #ffffff;
+  border: 1px dashed #ffffff;
+}
+
+:root[data-theme="mono"] .icon-flat {
+  background: #111111 !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.45) !important;
+}
+
+:root[data-theme="mono"] .dock-flat {
+  background: transparent !important;
+  border: none !important;
+  color: #ffffff !important;
+}
+
+:root[data-theme="mono"] .modal-input,
+:root[data-theme="mono"] .fm-filter,
+:root[data-theme="mono"] .monitor-card,
+:root[data-theme="mono"] .acc-row {
+  background: #080808;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+:root[data-theme="mono"] .tab.active,
+:root[data-theme="mono"] .cp-nav-item.active {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+}
+
+:root[data-theme="mono"] .os-topbar,
+:root[data-theme="mono"] .os-dock,
+:root[data-theme="mono"] .os-window,
+:root[data-theme="mono"] .desktop-hud,
+:root[data-theme="mono"] .desktop-icons,
+:root[data-theme="mono"] .control-center,
+:root[data-theme="mono"] .modal-card,
+:root[data-theme="mono"] .os-login-card,
+:root[data-theme="mono"] #account-popover,
+:root[data-theme="mono"] .os-context-menu {
+  filter: grayscale(1);
+}
+
+:root[data-theme="mono"] .meter-fill,
+:root[data-theme="mono"] .meter-fill.fill-blue,
+:root[data-theme="mono"] .meter-fill.fill-purple,
+:root[data-theme="mono"] .meter-fill.fill-green {
+  background: #ffffff !important;
+}
+
+:root[data-theme="mono"] .acc-dot {
+  background: #ffffff !important;
+  box-shadow: none !important;
+}
+
+:root[data-theme="mono"] .win-dot {
+  background: #666666 !important;
+  border: 1px solid #ffffff;
+}
+
+:root[data-theme="mono"] .win-dot.close {
+  background: #ffffff !important;
+}
+
+/* OS Toast Notifications & Input Validation */
+.os-toast-container {
+  position: fixed;
+  top: 42px;
+  right: 16px;
+  z-index: 12000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(340px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.os-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(18, 22, 31, 0.94);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.os-toast-hide {
+  opacity: 0;
+  transform: translateX(18px);
+}
+
+.os-toast-success { border-left: 3px solid #3fb950; }
+.os-toast-warn    { border-left: 3px solid #f0b429; }
+.os-toast-error   { border-left: 3px solid #f85149; }
+.os-toast-info    { border-left: 3px solid #58a6ff; }
+
+.os-toast-icon { font-size: 14px; flex-shrink: 0; margin-top: 1px; }
+.os-toast-body { flex: 1; min-width: 0; }
+.os-toast-title { font-weight: 600; font-size: 12px; margin-bottom: 2px; }
+.os-toast-msg { word-break: break-word; color: var(--text); }
+.os-toast-close {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.os-toast-close:hover { color: var(--text); }
+
+.input-invalid {
+  border-color: #f85149 !important;
+  box-shadow: 0 0 0 2px rgba(248, 81, 73, 0.2) !important;
+}
+
+.input-val-hint {
+  color: #f0b429;
+  font-size: 11px;
+  margin-top: 3px;
+  line-height: 1.3;
+}
+
+:root[data-theme="mono"] .os-toast {
+  background: #050505;
+  color: #ffffff;
+  border: 1px solid #ffffff;
+  filter: grayscale(1);
+}
+
+:root[data-theme="mono"] .input-invalid {
+  border-color: #ffffff !important;
+  border-style: dashed !important;
+  box-shadow: none !important;
+}
+
+:root[data-theme="mono"] .input-val-hint {
+  color: #ffffff;
+}

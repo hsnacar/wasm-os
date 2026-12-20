@@ -246,6 +246,54 @@ async function run() {
   const tunProxy = await fetch(`${BASE}/vps-tunnel/nonexistent_host/api/sysinfo`);
   assert("API /vps-tunnel/ returns 502 when tunnel inactive", tunProxy.status === 502);
 
+  // 10. Per-Server SQLite Storage Mode & Isolated State
+  const stStatus = await jsonReq("/api/storage/status");
+  assert("API /api/storage/status returns mode & dbPath", stStatus.status === 200 && typeof stStatus.data.dbPath === "string");
+  const stBadMode = await jsonReq("/api/storage/mode", { mode: "invalid" });
+  assert("API /api/storage/mode rejects invalid mode (400)", stBadMode.status === 400);
+  const stSave = await jsonReq("/api/storage/state", { projects: [{ id: "p1", name: "Test", path: "/tmp" }] });
+  const stRead = await jsonReq("/api/storage/state");
+  assert("API /api/storage/state persists & reads isolated SQLite state", stSave.status === 200 && stRead.status === 200 && Array.isArray(stRead.data.projects) && stRead.data.projects.some((p) => p.id === "p1"));
+  await jsonReq("/api/storage/state", { projects: [] });
+  assert("UI Module Storage: Control Panel SQLite toggle & state sync", accountsJs.includes("btn-storage-sqlite") && stateJs.includes("loadServerStorageState"));
+
+  // 11. Pre-Desktop Login Screen, Logout, Linux User Management & Per-User SQLite
+  const usrList = await jsonReq("/api/users/list");
+  assert("API /api/users/list returns effectiveUser, isSuperUser & users", usrList.status === 200 && typeof usrList.data.isSuperUser === "boolean" && Array.isArray(usrList.data.users));
+  const usrBadCreate = await jsonReq("/api/users/create", { username: "root", password: "secret" });
+  assert("Security: /api/users/create rejects root or non-superuser (400/403)", usrBadCreate.status === 400 || usrBadCreate.status === 403);
+  const usrBadDel = await jsonReq("/api/users/delete", { username: "root" });
+  assert("Security: /api/users/delete rejects root or non-superuser (400/403)", usrBadDel.status === 400 || usrBadDel.status === 403);
+  const apiJs = await (await fetch(`${BASE}/src/core/api.js`)).text();
+  assert("UI Login & Logout: pre-desktop #os-login-screen & #pop-logout", html.includes("os-login-screen") && html.includes("pop-logout") && accountsJs.includes("logoutToLoginScreen"));
+  assert("UI Linux Users & Per-User SQLite: X-Wasmos-User header & Control Panel", apiJs.includes("X-Wasmos-User") && stateJs.includes("X-Wasmos-User") && accountsJs.includes("cp-linux-user-form") && accountsJs.includes("switchLinuxUserOnCurrentServer"));
+  assert("Local SQLite Connections: stores only dbPath in localStorage", stateJs.includes("syncConnectionsFromLocalSQLite") && stateJs.includes("wasmos_local_db_path") && html.includes("login-db-path"));
+  const auditRes = await jsonReq("/api/audit/logs");
+  assert("API /api/audit/logs returns user audit entries", auditRes.status === 200 && Array.isArray(auditRes.data.lines));
+  const logsJs = moduleTexts[modulePaths.indexOf("/src/modules/logs/logs.js")];
+  assert("UI Audit Logs & Empty Onboarding & Restricted Sandbox", logsJs.includes("__audit__") && logsJs.includes("/api/audit/logs") && accountsJs.includes("noConnectionsYet") && accountsJs.includes("syncRestrictedAppsVisibility"));
+  const baseCss = await (await fetch(`${BASE}/styles/base.css`)).text();
+  assert("UI Theme Monochrome: [data-theme='mono'], Control Panel & User Creation", baseCss.includes('data-theme="mono"') && accountsJs.includes("cp-theme-mono") && accountsJs.includes("lu-theme") && stateJs.includes("setTheme"));
+
+  // 12. Linux Kernel Power: chmod/chown, Groups, ACL, Quotas, Process Isolation & System Auth Logs
+  const grpList = await jsonReq("/api/groups/list");
+  assert("API /api/groups/list returns groups & myDirs", grpList.status === 200 && Array.isArray(grpList.data.groups));
+  const limRes = await jsonReq("/api/users/limits");
+  assert("API /api/users/limits returns user quota info", limRes.status === 200 && typeof limRes.data.username === "string");
+  const aclRes = await jsonReq("/api/fs/acl?path=/");
+  assert("API /api/fs/acl returns ACL info or host availability", aclRes.status === 200 && typeof aclRes.data.available === "boolean");
+  const desktopJs = moduleTexts[modulePaths.indexOf("/src/modules/desktop/desktop.js")];
+  const filesJs = moduleTexts[modulePaths.indexOf("/src/modules/files/files.js")];
+  const monitorJs = moduleTexts[modulePaths.indexOf("/src/modules/monitor/monitor.js")];
+  assert("UI Phase 1-3: chmod/chown/recursive/ACL modal & group dirs", html.includes("chmod-owner-input") && html.includes("chmod-acl-add") && desktopJs.includes("/api/fs/chown") && filesJs.includes("allowedDirs"));
+  assert("UI Phase 2-5: Linux Groups, Quotas, Process Kill & System Auth Logs", accountsJs.includes("cp-linux-groups-card") && accountsJs.includes("/api/users/limits") && monitorJs.includes("/api/proc/kill") && logsJs.includes("__sysauth__"));
+
+  // 13. Toast Notifications & Input Validation
+  const notifyJs = await (await fetch(`${BASE}/src/core/notify.js`)).text();
+  const validateJs = await (await fetch(`${BASE}/src/core/validate.js`)).text();
+  assert("UI Notification Center: notify.js & os-toast CSS", notifyJs.includes("showNotification") && baseCss.includes("os-toast-container") && baseCss.includes("input-invalid"));
+  assert("UI Input Validation: strict int/port/name/host bindings", validateJs.includes("bindStrictIntInput") && validateJs.includes("validateLinuxName") && accountsJs.includes("bindStrictIntInput") && desktopJs.includes("bindLinuxNameInput"));
+
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);
 }

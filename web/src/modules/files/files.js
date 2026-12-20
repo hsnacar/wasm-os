@@ -3,9 +3,10 @@
 // ============================================================
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
-import { apiUrl } from "../../core/api.js";
+import { apiUrl, apiHeaders } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
 import { runtime, escapeHtml, formatBytes } from "../../core/state.js";
+import { showNotification } from "../../core/notify.js";
 import { openWindow, syncActiveAppLabel } from "../../core/windowManager.js";
 import { openFileByType } from "../media/media.js";
 import {
@@ -65,6 +66,14 @@ export function createFileManagerWindow(initialPath = "/") {
         <button class="side-item" data-nav="/var">${SVG_FOLDER} /var</button>
         <button class="side-item" data-nav="/etc">${SVG_FOLDER} /etc</button>
         `
+            : ""
+        }
+        ${
+          (runtime.allowedDirs || []).length > 0
+            ? `<div class="sidebar-title" style="margin-top:10px;">Grup Klasörleri</div>` +
+              runtime.allowedDirs
+                .map((d) => `<button class="side-item" data-nav="${escapeHtml(d)}" title="${escapeHtml(d)}">👥 ${escapeHtml(d.split("/").filter(Boolean).pop() || d)}</button>`)
+                .join("")
             : ""
         }
       </aside>
@@ -238,7 +247,7 @@ export function createFileManagerWindow(initialPath = "/") {
       } else {
         const msg = result.data?.error || "Upload failed";
         statusRight.textContent = `✗ ${msg}`;
-        alert(`Upload error: ${msg}`);
+        showNotification(`Upload error: ${msg}`, "error");
       }
     },
     async downloadToLocal(item) {
@@ -363,7 +372,8 @@ export function createFileManagerWindow(initialPath = "/") {
         const tdName = document.createElement("td");
         const span = document.createElement("span");
         span.className = `file-name ${item.isDir ? "dir" : ""}`;
-        span.innerHTML = `${item.isDir ? SVG_FOLDER : SVG_FILE}<span>${escapeHtml(item.name)}</span>`;
+        const lockBadge = item.writable === false ? `<span title="Salt Okunur / Yazma Yetkisi Yok" style="opacity:0.7;font-size:11px;margin-left:4px;">🔒</span>` : "";
+        span.innerHTML = `${item.isDir ? SVG_FOLDER : SVG_FILE}<span>${escapeHtml(item.name)}</span>${lockBadge}`;
         tdName.appendChild(span);
 
         tr.onclick = () => {
@@ -391,7 +401,8 @@ export function createFileManagerWindow(initialPath = "/") {
         tdPerm.innerHTML = `<span class="perm-badge">${item.modeOctal.slice(-3)}</span>`;
 
         const tdOwner = document.createElement("td");
-        tdOwner.innerHTML = `<span class="perm-badge">${escapeHtml(item.owner || "-")}</span>`;
+        const ownerLabel = item.group && item.group !== "-" ? `${item.owner || "-"}:${item.group}` : (item.owner || "-");
+        tdOwner.innerHTML = `<span class="perm-badge">${escapeHtml(ownerLabel)}</span>`;
 
         tr.append(tdName, tdSize, tdPerm, tdOwner);
         tbody.appendChild(tr);
@@ -428,7 +439,7 @@ export function createFileManagerWindow(initialPath = "/") {
       const tbody = section.querySelector(".fm-tbody");
       tbody.innerHTML = `<tr><td colspan="4" class="empty">${t("loading")}</td></tr>`;
 
-      const res = await fetch(apiUrl(`/api/list?path=${encodeURIComponent(state.path)}`));
+      const res = await fetch(apiUrl(`/api/list?path=${encodeURIComponent(state.path)}`), { headers: apiHeaders() });
       const data = await res.json();
       if (!res.ok) {
         tbody.innerHTML = `<tr><td colspan="4" class="empty">${data.error}</td></tr>`;
