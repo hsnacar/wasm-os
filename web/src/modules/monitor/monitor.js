@@ -280,7 +280,7 @@ export async function loadDiagnostics() {
       `SSH Port: <strong>${escapeHtml(sshd.port || "22")}</strong> • ` +
       `PermitRootLogin: <strong>${escapeHtml(sshd.permitRoot || "-")}</strong> • ` +
       `PasswordAuth: <strong>${escapeHtml(sshd.passwordAuth || "-")}</strong><br>` +
-      `Active Sessions (<code>who</code>): <strong>${escapeHtml(maskIPsInText(d.who || "yok"))}</strong>`;
+      `${t("monActiveSessions")} (<code>who</code>): <strong>${escapeHtml(maskIPsInText(d.who || "-"))}</strong>`;
 
     const portsEl = document.getElementById("diag-ports");
     portsEl.innerHTML = "";

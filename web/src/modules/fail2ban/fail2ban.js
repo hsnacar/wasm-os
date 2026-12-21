@@ -7,6 +7,7 @@ import { apiUrl, apiHeaders } from "../../core/api.js";
 import { escapeHtml, maskIP, maskIPsInText } from "../../core/state.js";
 import { showNotification } from "../../core/notify.js";
 import { closeWindow } from "../../core/windowManager.js";
+import { t } from "../../core/i18n.js";
 
 let f2bTab = "jails";
 
@@ -16,8 +17,8 @@ export function initFail2banModule() {
       {
         className: "view-tabs",
         items: [
-          { type: "button", className: "tab active", text: "Jail'ler & Banlar", dataset: { f2btab: "jails" } },
-          { type: "button", className: "tab", text: "Loglar", dataset: { f2btab: "logs" } },
+          { type: "button", className: "tab active", text: t("f2bTabJails"), dataset: { f2btab: "jails" } },
+          { type: "button", className: "tab", text: t("f2bTabLogs"), dataset: { f2btab: "logs" } },
         ],
       },
       {
@@ -26,7 +27,7 @@ export function initFail2banModule() {
             type: "button",
             id: "btn-f2b-toggle-ban",
             className: "btn btn-sm",
-            text: "+ IP Banla",
+            text: t("f2bBanBtn"),
             onClick: () => {
               const f = document.getElementById("f2b-ban-form");
               if (f) f.style.display = f.style.display === "none" ? "block" : "none";
@@ -48,15 +49,15 @@ export function initFail2banModule() {
     <div style="display:flex;flex-direction:column;gap:10px;padding:12px;height:100%;overflow:auto;">
       <div id="f2b-pane-jails" style="display:flex;flex-direction:column;gap:10px;">
         <div id="f2b-ban-form" class="monitor-card" style="display:none;">
-          <h4 style="margin-top:0;">Manuel IP Banla</h4>
+          <h4 style="margin-top:0;">${t("f2bManualTitle")}</h4>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <select id="f2b-ban-jail" class="modal-input" style="width:150px;"></select>
             <input id="f2b-ban-ip" class="modal-input" type="text" placeholder="192.0.2.50" style="flex:1;min-width:150px;" />
-            <button id="btn-f2b-ban-submit" class="btn btn-danger btn-sm" type="button">Banla</button>
+            <button id="btn-f2b-ban-submit" class="btn btn-danger btn-sm" type="button">${t("f2bBanConfirm")}</button>
           </div>
         </div>
         <div id="f2b-jails-list" style="display:flex;flex-direction:column;gap:8px;">
-          <div class="empty">Yükleniyor...</div>
+          <div class="empty">${t("loading")}</div>
         </div>
       </div>
 
@@ -103,12 +104,12 @@ export function initFail2banModule() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showNotification(data.error || "IP banlanamadı", "error");
+      showNotification(data.error || t("f2bBanErr"), "error");
       return;
     }
     document.getElementById("f2b-ban-ip").value = "";
     document.getElementById("f2b-ban-form").style.display = "none";
-    showNotification(`${ip} (${jail}) banlandı.`, "success");
+    showNotification(`${ip} (${jail}) ${t("f2bBannedMsg")}`, "success");
     loadFail2banStatus();
   });
 
@@ -149,7 +150,7 @@ export async function loadFail2banStatus() {
 
   const data = await checkFail2banAvailability();
   if (!data.installed) {
-    listEl.innerHTML = `<div class="empty">Fail2ban bu sunucuda kurulu değil.</div>`;
+    listEl.innerHTML = `<div class="empty">${t("f2bNotInstalled")}</div>`;
     return;
   }
   if (data.error) {
@@ -162,7 +163,7 @@ export async function loadFail2banStatus() {
     jailSel.innerHTML = jails.map((j) => `<option value="${escapeHtml(j.name)}">${escapeHtml(j.name)}</option>`).join("");
   }
   if (jails.length === 0) {
-    listEl.innerHTML = `<div class="empty">Aktif Fail2ban jail'i bulunamadı.</div>`;
+    listEl.innerHTML = `<div class="empty">${t("f2bNoJails")}</div>`;
     return;
   }
 
@@ -173,14 +174,14 @@ export async function loadFail2banStatus() {
     const ips = j.bannedIPs || [];
     const ipsHtml =
       ips.length === 0
-        ? `<div class="subtitle-inline" style="margin-top:6px;">Şu an banlı IP yok.</div>`
+        ? `<div class="subtitle-inline" style="margin-top:6px;">${t("f2bNoBanned")}</div>`
         : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">` +
           ips
             .map(
               (ip) =>
                 `<span class="port-badge pub" style="display:inline-flex;align-items:center;gap:6px;">
                   <code>${escapeHtml(maskIP(ip))}</code>
-                  <button type="button" class="btn btn-sm f2b-unban-btn" data-jail="${escapeHtml(j.name)}" data-ip="${escapeHtml(ip)}" style="padding:0 5px;font-size:10px;">Ban Kaldır</button>
+                  <button type="button" class="btn btn-sm f2b-unban-btn" data-jail="${escapeHtml(j.name)}" data-ip="${escapeHtml(ip)}" style="padding:0 5px;font-size:10px;">${t("f2bUnbanBtn")}</button>
                 </span>`
             )
             .join("") +
@@ -190,9 +191,9 @@ export async function loadFail2banStatus() {
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <strong>🛡️ ${escapeHtml(j.name)}</strong>
         <div style="display:flex;gap:6px;">
-          <span class="perm-badge">Aktif Ban: <strong>${j.currentlyBanned}</strong></span>
-          <span class="perm-badge">Toplam Ban: <strong>${j.totalBanned}</strong></span>
-          <span class="perm-badge">Başarısız: <strong>${j.currentlyFailed}</strong></span>
+          <span class="perm-badge">${t("f2bActiveBanLabel")} <strong>${j.currentlyBanned}</strong></span>
+          <span class="perm-badge">${t("f2bTotalBanLabel")} <strong>${j.totalBanned}</strong></span>
+          <span class="perm-badge">${t("f2bFailedLabel")} <strong>${j.currentlyFailed}</strong></span>
         </div>
       </div>
       ${ipsHtml}
@@ -209,10 +210,10 @@ export async function loadFail2banStatus() {
         });
         const out = await res.json().catch(() => ({}));
         if (!res.ok) {
-          showNotification(out.error || "Ban kaldırılamadı", "error");
+          showNotification(out.error || t("f2bUnbanErr"), "error");
           return;
         }
-        showNotification(`${ip} (${jail}) banı kaldırıldı.`, "success");
+        showNotification(`${ip} (${jail}) ${t("f2bUnbannedMsg")}`, "success");
         loadFail2banStatus();
       };
     });
@@ -227,7 +228,7 @@ export async function loadFail2banLogs() {
     const res = await fetch(apiUrl("/api/fail2ban/logs"), { headers: apiHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      pre.textContent = data.error || "Log okunamadı";
+      pre.textContent = data.error || t("f2bLogErr");
       return;
     }
     pre.textContent = maskIPsInText((data.lines || []).join("\n")) || "-";

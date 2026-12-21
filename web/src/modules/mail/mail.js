@@ -7,6 +7,7 @@ import { apiUrl, apiHeaders } from "../../core/api.js";
 import { escapeHtml, formatBytes } from "../../core/state.js";
 import { showNotification } from "../../core/notify.js";
 import { closeWindow } from "../../core/windowManager.js";
+import { t } from "../../core/i18n.js";
 
 let mailTab = "queue";
 
@@ -16,8 +17,8 @@ export function initMailModule() {
       {
         className: "view-tabs",
         items: [
-          { type: "button", className: "tab active", text: "Kuyruk & Servisler", dataset: { mailtab: "queue" } },
-          { type: "button", className: "tab", text: "Mail Logları", dataset: { mailtab: "logs" } },
+          { type: "button", className: "tab active", text: t("mailTabQueue"), dataset: { mailtab: "queue" } },
+          { type: "button", className: "tab", text: t("mailTabLogs"), dataset: { mailtab: "logs" } },
         ],
       },
       {
@@ -26,7 +27,7 @@ export function initMailModule() {
             type: "button",
             id: "btn-mail-flush",
             className: "btn btn-primary btn-sm",
-            text: "▶ Kuyruğu Gönder",
+            text: t("mailFlushBtn"),
             onClick: async () => {
               const res = await fetch(apiUrl("/api/mail/queue"), {
                 method: "POST",
@@ -34,9 +35,9 @@ export function initMailModule() {
                 body: JSON.stringify({ action: "flush" }),
               });
               const out = await res.json().catch(() => ({}));
-              if (!res.ok) showNotification(out.error || "Flush başarısız", "error");
+              if (!res.ok) showNotification(out.error || t("mailFlushErr"), "error");
               else {
-                showNotification("Mail kuyruğu yeniden tetiklendi.", "success");
+                showNotification(t("mailFlushedMsg"), "success");
                 loadMailStatus();
               }
             },
@@ -45,7 +46,7 @@ export function initMailModule() {
             type: "button",
             id: "btn-mail-refresh",
             className: "btn btn-sm",
-            text: "↻ Yenile",
+            text: t("refresh"),
             onClick: () => (mailTab === "logs" ? loadMailLogs() : loadMailStatus()),
           },
         ],
@@ -58,11 +59,11 @@ export function initMailModule() {
       <div id="mail-pane-queue" style="display:flex;flex-direction:column;gap:10px;">
         <div id="mail-services-bar" class="diag-ports"></div>
         <div class="monitor-card" style="padding:0;overflow:hidden;">
-          <div style="padding:10px 12px;border-bottom:1px solid var(--border);font-size:12.5px;"><strong>Postfix Mail Kuyruğu</strong></div>
+          <div style="padding:10px 12px;border-bottom:1px solid var(--border);font-size:12.5px;"><strong>${t("mailQueueTitle")}</strong></div>
           <div class="table-wrap" style="max-height:280px;overflow:auto;">
             <table class="file-table" style="font-size:12px;">
-              <thead><tr><th>ID</th><th>Gönderen</th><th>Alıcı</th><th>Boyut</th><th>Neden</th><th></th></tr></thead>
-              <tbody id="mail-queue-body"><tr><td colspan="6" class="empty">Yükleniyor...</td></tr></tbody>
+              <thead><tr><th>ID</th><th>${t("mailColSender")}</th><th>${t("mailColRecip")}</th><th>${t("colSize")}</th><th>${t("mailColReason")}</th><th></th></tr></thead>
+              <tbody id="mail-queue-body"><tr><td colspan="6" class="empty">${t("loading")}</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -133,7 +134,7 @@ export async function loadMailStatus() {
 
   const data = await checkMailAvailability();
   if (!data.installed) {
-    tbody.innerHTML = `<tr><td colspan="6" class="empty">Postfix / Dovecot bu sunucuda kurulu değil.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">${t("mailNotInstalled")}</td></tr>`;
     return;
   }
   if (svcBar) {
@@ -144,7 +145,7 @@ export async function loadMailStatus() {
   }
   const q = data.queue || [];
   if (q.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" class="empty">Mail kuyruğu boş.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">${t("mailEmptyQueue")}</td></tr>`;
     return;
   }
   tbody.innerHTML = "";
@@ -156,18 +157,18 @@ export async function loadMailStatus() {
       <td>${escapeHtml(item.recipient || "-")}</td>
       <td>${formatBytes(item.size || 0)}</td>
       <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(item.reason || "-")}</td>
-      <td style="text-align:right;"><button class="btn btn-sm btn-danger mail-del-btn" data-id="${escapeHtml(item.queueId)}" style="padding:1px 6px;">Sil</button></td>
+      <td style="text-align:right;"><button class="btn btn-sm btn-danger mail-del-btn" data-id="${escapeHtml(item.queueId)}" style="padding:1px 6px;">${t("deleteBtn")}</button></td>
     `;
     tr.querySelector(".mail-del-btn")?.addEventListener("click", async () => {
-      if (!confirm(`${item.queueId} kuyruktan silinsin mi?`)) return;
+      if (!confirm(`${item.queueId} ${t("mailDeleteConfirm")}`)) return;
       const r = await fetch(apiUrl("/api/mail/queue"), {
         method: "POST",
         headers: apiHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ action: "delete", queueId: item.queueId }),
       });
-      if (!r.ok) showNotification("Silinemedi", "error");
+      if (!r.ok) showNotification(t("mailFlushErr"), "error");
       else {
-        showNotification("Mail kuyruktan silindi.", "info");
+        showNotification(t("mailDeletedMsg"), "info");
         loadMailStatus();
       }
     });
