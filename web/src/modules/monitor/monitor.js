@@ -4,7 +4,7 @@
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { apiUrl, apiHeaders } from "../../core/api.js";
-import { runtime, escapeHtml, getActiveAccount, getIsSuperUser } from "../../core/state.js";
+import { runtime, escapeHtml, getActiveAccount, getIsSuperUser, maskIPsInText } from "../../core/state.js";
 import { showNotification } from "../../core/notify.js";
 import { getWasm, withWasmBytes, readWasmOutput, updateWasmStats } from "../../core/wasm.js";
 
@@ -280,7 +280,7 @@ export async function loadDiagnostics() {
       `SSH Port: <strong>${escapeHtml(sshd.port || "22")}</strong> • ` +
       `PermitRootLogin: <strong>${escapeHtml(sshd.permitRoot || "-")}</strong> • ` +
       `PasswordAuth: <strong>${escapeHtml(sshd.passwordAuth || "-")}</strong><br>` +
-      `Active Sessions (<code>who</code>): <strong>${escapeHtml(d.who || "yok")}</strong>`;
+      `Active Sessions (<code>who</code>): <strong>${escapeHtml(maskIPsInText(d.who || "yok"))}</strong>`;
 
     const portsEl = document.getElementById("diag-ports");
     portsEl.innerHTML = "";

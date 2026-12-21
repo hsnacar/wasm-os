@@ -65,7 +65,7 @@ async function run() {
   assert("API /api/term/exec", term.status === 200 && term.data.stdout.includes("Linux"));
 
   const mcp = await jsonReq("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
-  assert("API /mcp tools/list (31 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 31);
+  assert("API /mcp tools/list (39 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 39);
 
   const proxy22 = await fetch(`${BASE}/proxy/22/`);
   assert("Security: /proxy/22/ blocked", proxy22.status === 400);
@@ -306,6 +306,15 @@ async function run() {
   const aiCfgRes = await jsonReq("/api/ai/config");
   const aiJs = await (await fetch(`${BASE}/src/modules/ai/ai.js`)).text();
   assert("API /api/ai/config & AI Assistant Window UI", aiCfgRes.status === 200 && typeof aiCfgRes.data.hasKey === "boolean" && html.includes("win-ai") && aiJs.includes("/api/ai/chat"));
+  const f2bRes = await jsonReq("/api/fail2ban/status");
+  const f2bJs = await (await fetch(`${BASE}/src/modules/fail2ban/fail2ban.js`)).text();
+  assert("API /api/fail2ban/status & Fail2ban Window UI", f2bRes.status === 200 && typeof f2bRes.data.installed === "boolean" && html.includes("win-fail2ban") && f2bJs.includes("checkFail2banAvailability"));
+  const mailRes = await jsonReq("/api/mail/status");
+  const mailJs = await (await fetch(`${BASE}/src/modules/mail/mail.js`)).text();
+  assert("API /api/mail/status & Mail Server Window UI", mailRes.status === 200 && typeof mailRes.data.installed === "boolean" && html.includes("win-mail") && mailJs.includes("checkMailAvailability"));
+  const k8sRes = await jsonReq("/api/k8s/status");
+  const k8sJs = await (await fetch(`${BASE}/src/modules/k8s/k8s.js`)).text();
+  assert("API /api/k8s/status & Kubernetes Window UI", k8sRes.status === 200 && typeof k8sRes.data.installed === "boolean" && html.includes("win-k8s") && k8sJs.includes("checkK8sAvailability"));
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

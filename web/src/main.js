@@ -24,6 +24,9 @@ import { initCleanerModule } from "./modules/cleaner/cleaner.js";
 import { initDatabaseModule } from "./modules/database/database.js";
 import { initCronModule } from "./modules/cron/cron.js";
 import { initAIModule } from "./modules/ai/ai.js";
+import { initFail2banModule } from "./modules/fail2ban/fail2ban.js";
+import { initMailModule } from "./modules/mail/mail.js";
+import { initK8sModule } from "./modules/k8s/k8s.js";
 
 // Portable profile API (kept for export/import readiness)
 window.WasmOSProfile = {
@@ -63,6 +66,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   initDatabaseModule();
   initCronModule();
   initAIModule();
+  initFail2banModule();
+  initMailModule();
+  initK8sModule();
   initDesktopModule();
   initProjectsModule();
 

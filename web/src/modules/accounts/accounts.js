@@ -9,6 +9,7 @@ import { bindStrictIntInput, bindLinuxNameInput, bindHostInput, validateLinuxNam
 import {
   runtime,
   escapeHtml,
+  maskIP,
   getAccountsList,
   setAccountsList,
   getActiveAccountId,
@@ -38,6 +39,9 @@ let editingAccountId = null;
 import { syncAccountTermCwd } from "../terminal/terminal.js";
 import { renderDesktopProjects } from "../projects/projects.js";
 import { checkNginxAvailability } from "../nginx/nginx.js";
+import { checkFail2banAvailability } from "../fail2ban/fail2ban.js";
+import { checkMailAvailability } from "../mail/mail.js";
+import { checkK8sAvailability } from "../k8s/k8s.js";
 import { checkApacheAvailability } from "../apache/apache.js";
 import { refreshUfw } from "../firewall/firewall.js";
 import { refreshApps } from "../apps/apps.js";
@@ -238,6 +242,9 @@ export function initAccountsModule() {
             <div class="cp-tools-grid">
               <button class="btn btn-sm cp-open-win" data-win="win-monitor">📊 <span data-i18n="monitorTitle">Sistem Monitörü</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-ufw">🛡 <span data-i18n="ufwTitle">Güvenlik Duvarı (UFW)</span></button>
+              <button class="btn btn-sm cp-open-win" data-win="win-fail2ban" style="display:none;">🚫 <span>Fail2ban</span></button>
+            <button class="btn btn-sm cp-open-win" data-win="win-mail" style="display:none;">✉️ <span>Mail Server</span></button>
+            <button class="btn btn-sm cp-open-win" data-win="win-k8s" style="display:none;">☸️ <span>Kubernetes</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-nginx">🌐 <span data-i18n="nginxTitle">Nginx Yönetimi</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-apps">📦 <span data-i18n="appsTitle">Apps &amp; Paketler</span></button>
               <button class="btn btn-sm cp-open-win" data-win="win-cleaner">🧹 <span data-i18n="cleanerTitle">Disk Temizleyici</span></button>
@@ -820,7 +827,7 @@ export function renderLoginConnections() {
     row.className = "acc-row";
     const metaText =
       acc.type === "remote" && acc.vpsHost
-        ? `${escapeHtml(acc.sshUser || "ubuntu")}@${escapeHtml(acc.vpsHost)}:${acc.sshPort || 22}`
+        ? `${escapeHtml(acc.sshUser || "ubuntu")}@${escapeHtml(maskIP(acc.vpsHost))}:${acc.sshPort || 22}`
         : `${acc.type} • ${escapeHtml(acc.endpoint || window.location.origin)}`;
     row.innerHTML = `
       <div>
@@ -1077,6 +1084,9 @@ async function switchLinuxUserOnCurrentServer(username) {
   refreshStorageInfo();
   syncAccountTermCwd();
   await checkNginxAvailability();
+  await checkFail2banAvailability();
+    await checkMailAvailability();
+    await checkK8sAvailability();
   await checkApacheAvailability();
   runtime.fileManagers.forEach((fm) => fm.refresh());
 
@@ -1182,6 +1192,9 @@ async function applyAccountSwitch(acc) {
   refreshStorageInfo();
   syncAccountTermCwd();
   await checkNginxAvailability();
+  await checkFail2banAvailability();
+    await checkMailAvailability();
+    await checkK8sAvailability();
   await checkApacheAvailability();
   runtime.fileManagers.forEach((fm) => fm.refresh());
 

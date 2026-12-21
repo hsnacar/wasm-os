@@ -2536,6 +2536,75 @@ func getMCPToolDefinitions() []map[string]any {
 					"required": []string{"pid"},
 				},
 			},
+			{
+				"name":        "fail2ban_status",
+				"description": "Get Fail2ban status, active jails, and currently banned IP addresses",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "fail2ban_unban",
+				"description": "Unban an IP address from a Fail2ban jail (superuser only)",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"jail": map[string]any{"type": "string", "description": "Jail name (e.g. sshd)"},
+						"ip":   map[string]any{"type": "string", "description": "IP address to unban"},
+					},
+					"required": []string{"jail", "ip"},
+				},
+			},
+			{
+				"name":        "fail2ban_logs",
+				"description": "Read recent Fail2ban log entries (/var/log/fail2ban.log)",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "mail_status",
+				"description": "Get Postfix/Dovecot mail server service status and active mail queue",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name": "mail_logs",
+				"description": "Read recent mail server log entries (/var/log/mail.log)",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"lines": map[string]any{"type": "integer", "description": "Number of tail lines (default 60)"}},
+				},
+			},
+			{
+				"name": "k8s_pods",
+				"description": "List Kubernetes cluster pods, nodes, and namespaces via kubectl",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"namespace": map[string]any{"type": "string", "description": "Namespace filter (or 'all')"}},
+				},
+			},
+			{
+				"name": "k8s_logs",
+				"description": "Read logs of a Kubernetes pod",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"pod":       map[string]any{"type": "string", "description": "Pod name"},
+						"namespace": map[string]any{"type": "string", "description": "Namespace (default 'default')"},
+						"lines":     map[string]any{"type": "integer", "description": "Number of tail lines (default 60)"},
+					},
+					"required": []string{"pod"},
+				},
+			},
+			{
+				"name": "k8s_restart",
+				"description": "Perform a safe Kubernetes action (delete pod or rollout restart deployment)",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"action":    map[string]any{"type": "string", "description": "'delete_pod' or 'rollout_restart'"},
+						"target":    map[string]any{"type": "string", "description": "Pod or deployment name"},
+						"namespace": map[string]any{"type": "string", "description": "Namespace (default 'default')"},
+					},
+					"required": []string{"action", "target"},
+				},
+			},
 		}
 }
 
@@ -2549,6 +2618,15 @@ func dispatchMCPToolForReq(origReq *http.Request, name string, args map[string]a
 			return v
 		}
 		return ""
+	}
+	intArg := func(k string, def int) int {
+		if v, ok := args[k].(float64); ok && v > 0 {
+			return int(v)
+		}
+		if v, ok := args[k].(int); ok && v > 0 {
+			return v
+		}
+		return def
 	}
 	switch name {
 	case "list_files":
@@ -2703,6 +2781,40 @@ func dispatchMCPToolForReq(origReq *http.Request, name string, args map[string]a
 		}
 		b, _ := json.Marshal(map[string]any{"pid": pid, "signal": sig})
 		return callHandlerForMCPReq(origReq, handleProcKill, http.MethodPost, "/api/proc/kill", string(b))
+	case "fail2ban_status":
+		return callHandlerForMCPReq(origReq, handleFail2banStatus, http.MethodGet, "/api/fail2ban/status", "")
+	case "fail2ban_unban":
+		b, _ := json.Marshal(map[string]any{"jail": strArg("jail"), "ip": strArg("ip")})
+		return callHandlerForMCPReq(origReq, handleFail2banUnban, http.MethodPost, "/api/fail2ban/unban", string(b))
+	case "fail2ban_logs":
+		return callHandlerForMCPReq(origReq, handleFail2banLogs, http.MethodGet, "/api/fail2ban/logs", "")
+	case "mail_status":
+		return callHandlerForMCPReq(origReq, handleMailStatus, http.MethodGet, "/api/mail/status", "")
+	case "mail_logs":
+		lines := intArg("lines", 60)
+		return callHandlerForMCPReq(origReq, handleMailLogs, http.MethodGet, fmt.Sprintf("/api/mail/logs?lines=%d", lines), "")
+	case "k8s_pods":
+		ns := strings.TrimSpace(strArg("namespace"))
+		q := ""
+		if ns != "" {
+			q = "?namespace=" + url.QueryEscape(ns)
+		}
+		return callHandlerForMCPReq(origReq, handleK8sStatus, http.MethodGet, "/api/k8s/status"+q, "")
+	case "k8s_logs":
+		pod := strings.TrimSpace(strArg("pod"))
+		ns := strings.TrimSpace(strArg("namespace"))
+		if ns == "" {
+			ns = "default"
+		}
+		lines := intArg("lines", 60)
+		return callHandlerForMCPReq(origReq, handleK8sLogs, http.MethodGet, fmt.Sprintf("/api/k8s/logs?pod=%s&namespace=%s&lines=%d", url.QueryEscape(pod), url.QueryEscape(ns), lines), "")
+	case "k8s_restart":
+		bodyBytes, _ := json.Marshal(map[string]any{
+			"action":    strArg("action"),
+			"name":      strArg("target"),
+			"namespace": strArg("namespace"),
+		})
+		return callHandlerForMCPReq(origReq, handleK8sAction, http.MethodPost, "/api/k8s/action", string(bodyBytes))
 	default:
 		return "Unknown tool: " + name, true
 	}
@@ -3828,6 +3940,16 @@ func main() {
 	mux.HandleFunc("/api/ufw/delete", handleUfwDelete)
 	mux.HandleFunc("/api/ufw/toggle", handleUfwToggle)
 	mux.HandleFunc("/api/ufw/logs", handleUfwLogs)
+	mux.HandleFunc("/api/fail2ban/status", handleFail2banStatus)
+	mux.HandleFunc("/api/fail2ban/ban", handleFail2banBan)
+	mux.HandleFunc("/api/fail2ban/unban", handleFail2banUnban)
+	mux.HandleFunc("/api/fail2ban/logs", handleFail2banLogs)
+	mux.HandleFunc("/api/mail/status", handleMailStatus)
+	mux.HandleFunc("/api/mail/queue", handleMailQueueAction)
+	mux.HandleFunc("/api/mail/logs", handleMailLogs)
+	mux.HandleFunc("/api/k8s/status", handleK8sStatus)
+	mux.HandleFunc("/api/k8s/action", handleK8sAction)
+	mux.HandleFunc("/api/k8s/logs", handleK8sLogs)
 	mux.HandleFunc("/api/nginx/status", handleNginxStatus)
 	mux.HandleFunc("/api/nginx/site", handleNginxSite)
 	mux.HandleFunc("/api/nginx/save", handleNginxSave)

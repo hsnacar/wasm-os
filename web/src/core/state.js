@@ -478,3 +478,21 @@ export function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
+
+export function maskIP(val) {
+  const s = String(val || "").trim();
+  if (!s) return s;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+    const parts = s.split(".");
+    return `${parts[0]}.${parts[1]}.${parts[2]}.***`;
+  }
+  if (s.includes(":") && /^[0-9a-fA-F:]+$/.test(s)) {
+    const idx = s.lastIndexOf(":");
+    return s.slice(0, idx + 1) + "***";
+  }
+  return s;
+}
+
+export function maskIPsInText(text) {
+  return String(text || "").replace(/\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g, "$1.$2.$3.***");
+}
