@@ -43,6 +43,7 @@ import { refreshUfw } from "../firewall/firewall.js";
 import { refreshApps } from "../apps/apps.js";
 import { scanDiskCleaner } from "../cleaner/cleaner.js";
 import { reloadDbConnectionsFromStorage } from "../database/database.js";
+import { loadAIHistory, refreshAIStatusBanner } from "../ai/ai.js";
 
 let pendingSwitchAccount = null;
 let pendingDeployAccount = null;
@@ -1069,6 +1070,8 @@ async function switchLinuxUserOnCurrentServer(username) {
   renderAccountUI();
   await loadServerStorageState();
   reloadDbConnectionsFromStorage();
+  loadAIHistory();
+  refreshAIStatusBanner();
   renderDesktopProjects();
   renderAllowedHostsUI();
   refreshStorageInfo();
@@ -1172,6 +1175,8 @@ async function applyAccountSwitch(acc) {
   await loadListeningPorts();
   await loadServerStorageState();
   reloadDbConnectionsFromStorage();
+  loadAIHistory();
+  refreshAIStatusBanner();
   renderDesktopProjects();
   renderAllowedHostsUI();
   refreshStorageInfo();

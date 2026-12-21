@@ -169,6 +169,20 @@ export async function loadSysInfo() {
         `OS: <strong>${info.distro}</strong> (${info.os}/${info.arch})<br>` +
         `User/Host: <strong>${runtime.currentUser}@${runtime.currentHostname}</strong> • Root: <strong>${info.root}</strong>`;
     }
+    const hudMcp = document.getElementById("hud-mcp");
+    if (hudMcp) {
+      fetch(apiUrl("/mcp"), {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m) => {
+          const n = m?.result?.tools?.length;
+          if (typeof n === "number") hudMcp.textContent = `/mcp • ${n} tools`;
+        })
+        .catch(() => {});
+    }
     return true;
   } catch {
     if (topUser) topUser.textContent = `${acc.name} (Offline)`;

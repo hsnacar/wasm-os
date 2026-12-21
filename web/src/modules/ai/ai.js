@@ -9,29 +9,43 @@ import { showNotification } from "../../core/notify.js";
 import { openWindow } from "../../core/windowManager.js";
 
 const chatHistory = [];
+let aiSessions = [];
+let activeSessionId = "";
+
+const AI_EMPTY_MSG = `<div class="empty">Merhaba! NVIDIA AI veya OpenAI uyumlu API'nizi bağlayıp Docker, Cron, Dosyalar ve Sistem araçlarını doğal dille yönetebilirsiniz.</div>`;
 
 export function initAIModule() {
   const toolbar = createToolbar({
     groups: [
       {
+        flex: "1",
         items: [
           {
             type: "button",
-            id: "btn-ai-clear",
-            className: "btn btn-sm",
-            text: "🗑 Temizle",
-            onClick: async () => {
-              chatHistory.length = 0;
-              await fetch(apiUrl("/api/ai/history"), { method: "POST", headers: apiHeaders() }).catch(() => {});
-              const box = document.getElementById("ai-chat-messages");
-              if (box) box.innerHTML = `<div class="empty">Sohbet temizlendi. Bir komut veya soru yazın.</div>`;
-            },
+            id: "btn-ai-new-chat",
+            className: "btn btn-primary btn-sm",
+            text: "+ Yeni Chat",
+            onClick: () => startNewAIChat(),
+          },
+          {
+            type: "select",
+            id: "ai-session-select",
+            className: "modal-input",
+            flex: "1 1 210px",
+          },
+          {
+            type: "button",
+            id: "btn-ai-del-chat",
+            className: "btn btn-sm btn-danger",
+            text: "🗑",
+            title: "Seçili Sohbeti Sil",
+            onClick: deleteActiveAIChat,
           },
           {
             type: "button",
             id: "btn-ai-settings",
             className: "btn btn-sm",
-            text: "⚙ API Ayarları",
+            text: "⚙ API",
             onClick: () => {
               openWindow("win-accounts");
               document.querySelector('.cp-nav-item[data-cp="mcp"]')?.click();
@@ -80,6 +94,12 @@ export function initAIModule() {
     },
   });
 
+  document.getElementById("ai-session-select")?.addEventListener("change", (e) => {
+    const sid = e.target.value;
+    if (!sid) startNewAIChat();
+    else selectAISession(sid);
+  });
+
   document.querySelectorAll(".ai-quick-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const inp = document.getElementById("ai-chat-input");
@@ -99,6 +119,63 @@ export function initAIModule() {
   });
 }
 
+function startNewAIChat() {
+  activeSessionId = "";
+  chatHistory.length = 0;
+  const sel = document.getElementById("ai-session-select");
+  if (sel) sel.value = "";
+  const box = document.getElementById("ai-chat-messages");
+  if (box) box.innerHTML = AI_EMPTY_MSG;
+  document.getElementById("ai-chat-input")?.focus();
+}
+
+function renderSessionDropdown() {
+  const sel = document.getElementById("ai-session-select");
+  if (!sel) return;
+  sel.innerHTML = `<option value="">✨ Yeni Sohbet (${aiSessions.length} kayıtlı)</option>`;
+  for (const s of aiSessions) {
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = `💬 ${s.title || s.id}`;
+    sel.appendChild(opt);
+  }
+  sel.value = activeSessionId || "";
+}
+
+function selectAISession(sid) {
+  const found = aiSessions.find((s) => s.id === sid);
+  const box = document.getElementById("ai-chat-messages");
+  if (!found || !box) return;
+  activeSessionId = found.id;
+  chatHistory.length = 0;
+  box.innerHTML = "";
+  for (const item of found.messages || []) {
+    chatHistory.push({ role: item.role, content: item.content });
+    appendChatBubble(item.role, item.content, item.toolCalls || []);
+  }
+  renderSessionDropdown();
+}
+
+async function deleteActiveAIChat() {
+  if (!activeSessionId) {
+    startNewAIChat();
+    return;
+  }
+  const res = await fetch(apiUrl("/api/ai/history"), {
+    method: "POST",
+    headers: apiHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ action: "delete", id: activeSessionId }),
+  });
+  if (res.ok) {
+    const data = await res.json().catch(() => ({}));
+    aiSessions = data.sessions || [];
+    showNotification("Sohbet silindi.", "info");
+    if (aiSessions.length > 0) selectAISession(aiSessions[0].id);
+    else startNewAIChat();
+    renderSessionDropdown();
+  }
+}
+
 export async function loadAIHistory() {
   const box = document.getElementById("ai-chat-messages");
   if (!box) return;
@@ -106,14 +183,16 @@ export async function loadAIHistory() {
     const res = await fetch(apiUrl("/api/ai/history"), { headers: apiHeaders() });
     if (!res.ok) return;
     const data = await res.json();
-    const list = data.history || [];
-    if (list.length === 0) return;
-    chatHistory.length = 0;
-    box.innerHTML = "";
-    for (const item of list) {
-      chatHistory.push({ role: item.role, content: item.content });
-      appendChatBubble(item.role, item.content, item.toolCalls || []);
+    aiSessions = data.sessions || [];
+    if (aiSessions.length === 0) {
+      startNewAIChat();
+      renderSessionDropdown();
+      return;
     }
+    const targetId = activeSessionId && aiSessions.some((s) => s.id === activeSessionId)
+      ? activeSessionId
+      : aiSessions[0].id;
+    selectAISession(targetId);
   } catch {}
 }
 
@@ -200,7 +279,7 @@ async function sendAIMessage() {
     const res = await fetch(apiUrl("/api/ai/chat"), {
       method: "POST",
       headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ message: msg, history: chatHistory.slice(-8) }),
+      body: JSON.stringify({ sessionId: activeSessionId, message: msg, history: chatHistory.slice(-8) }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -209,9 +288,22 @@ async function sendAIMessage() {
       appendChatBubble("assistant", `⛔ ${errMsg}`);
       return;
     }
+    if (data.sessionId) {
+      activeSessionId = data.sessionId;
+    }
     chatHistory.push({ role: "user", content: msg });
     chatHistory.push({ role: "assistant", content: data.reply || "" });
     appendChatBubble("assistant", data.reply || "-", data.toolCalls || []);
+    // Refresh session dropdown silently so new chat title appears immediately
+    fetch(apiUrl("/api/ai/history"), { headers: apiHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h) => {
+        if (h && Array.isArray(h.sessions)) {
+          aiSessions = h.sessions;
+          renderSessionDropdown();
+        }
+      })
+      .catch(() => {});
   } catch (err) {
     showNotification(err.message || "Bağlantı hatası", "error");
   } finally {

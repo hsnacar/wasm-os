@@ -195,29 +195,60 @@ type aiChatRecord struct {
 	Ts        string        `json:"ts,omitempty"`
 }
 
-func loadAIHistory(r *http.Request) []aiChatRecord {
+type aiChatSession struct {
+	ID        string         `json:"id"`
+	Title     string         `json:"title"`
+	UpdatedAt string         `json:"updatedAt"`
+	Messages  []aiChatRecord `json:"messages"`
+}
+
+func loadAISessions(r *http.Request) []aiChatSession {
 	eff := resolveEffectiveUser(r)
 	storageMu.Lock()
 	defer storageMu.Unlock()
 	db, err := openStorageDB(r, eff)
 	if err != nil {
-		return []aiChatRecord{}
+		return []aiChatSession{}
 	}
 	defer db.Close()
-	raw := getKV(db, "ai_chat_history")
-	if strings.TrimSpace(raw) == "" {
-		return []aiChatRecord{}
+	raw := getKV(db, "ai_chat_sessions")
+	if strings.TrimSpace(raw) != "" {
+		var list []aiChatSession
+		if json.Unmarshal([]byte(raw), &list) == nil {
+			return list
+		}
 	}
-	var list []aiChatRecord
-	if json.Unmarshal([]byte(raw), &list) != nil {
-		return []aiChatRecord{}
+	// Migrate legacy single history if present
+	legacyRaw := getKV(db, "ai_chat_history")
+	if strings.TrimSpace(legacyRaw) != "" {
+		var old []aiChatRecord
+		if json.Unmarshal([]byte(legacyRaw), &old) == nil && len(old) > 0 {
+			title := "Önceki Sohbet"
+			for _, m := range old {
+				if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
+					rns := []rune(strings.TrimSpace(m.Content))
+					if len(rns) > 42 {
+						title = string(rns[:42]) + "…"
+					} else {
+						title = string(rns)
+					}
+					break
+				}
+			}
+			return []aiChatSession{{
+				ID:        "chat-legacy",
+				Title:     title,
+				UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+				Messages:  old,
+			}}
+		}
 	}
-	return list
+	return []aiChatSession{}
 }
 
-func saveAIHistory(r *http.Request, list []aiChatRecord) {
-	if len(list) > 60 {
-		list = list[len(list)-60:]
+func saveAISessions(r *http.Request, list []aiChatSession) {
+	if len(list) > 30 {
+		list = list[:30]
 	}
 	b, err := json.Marshal(list)
 	if err != nil {
@@ -231,16 +262,42 @@ func saveAIHistory(r *http.Request, list []aiChatRecord) {
 		return
 	}
 	defer db.Close()
-	_ = setKV(db, "ai_chat_history", string(b))
+	_ = setKV(db, "ai_chat_sessions", string(b))
 }
 
 func handleAIHistory(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"history": loadAIHistory(r)})
+		sessions := loadAISessions(r)
+		// Keep backwards-compatible "history" field for latest session
+		latest := []aiChatRecord{}
+		if len(sessions) > 0 {
+			latest = sessions[0].Messages
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"sessions": sessions,
+			"history":  latest,
+		})
 	case http.MethodPost, http.MethodDelete:
-		saveAIHistory(r, []aiChatRecord{})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		var req struct {
+			Action string `json:"action"` // delete | clear
+			ID     string `json:"id"`
+		}
+		_ = json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8*1024)).Decode(&req)
+		if req.Action == "delete" && req.ID != "" {
+			sessions := loadAISessions(r)
+			next := make([]aiChatSession, 0, len(sessions))
+			for _, s := range sessions {
+				if s.ID != req.ID {
+					next = append(next, s)
+				}
+			}
+			saveAISessions(r, next)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessions": next})
+			return
+		}
+		saveAISessions(r, []aiChatSession{})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessions": []aiChatSession{}})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "GET, POST or DELETE required")
 	}
@@ -259,8 +316,9 @@ func handleAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message string `json:"message"`
-		History []struct {
+		SessionID string `json:"sessionId"`
+		Message   string `json:"message"`
+		History   []struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
 		} `json:"history"`
@@ -401,16 +459,54 @@ func handleAIChat(w http.ResponseWriter, r *http.Request) {
 		finalReply = "Araç çalıştırıldı, sonuçlar yukarıdaki araç çıktılarında yer alıyor."
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	hist := loadAIHistory(r)
-	hist = append(hist,
-		aiChatRecord{Role: "user", Content: msg, Ts: now},
-		aiChatRecord{Role: "assistant", Content: finalReply, ToolCalls: traces, Ts: now},
-	)
-	saveAIHistory(r, hist)
+	sid := strings.TrimSpace(req.SessionID)
+	sessions := loadAISessions(r)
+	newMsgs := []aiChatRecord{
+		{Role: "user", Content: msg, Ts: now},
+		{Role: "assistant", Content: finalReply, ToolCalls: traces, Ts: now},
+	}
+
+	foundIdx := -1
+	for i, s := range sessions {
+		if sid != "" && s.ID == sid {
+			foundIdx = i
+			break
+		}
+	}
+	var updatedSession aiChatSession
+	if foundIdx >= 0 {
+		updatedSession = sessions[foundIdx]
+		updatedSession.Messages = append(updatedSession.Messages, newMsgs...)
+		if len(updatedSession.Messages) > 60 {
+			updatedSession.Messages = updatedSession.Messages[len(updatedSession.Messages)-60:]
+		}
+		updatedSession.UpdatedAt = now
+		// Move updated session to top
+		sessions = append([]aiChatSession{updatedSession}, append(sessions[:foundIdx], sessions[foundIdx+1:]...)...)
+	} else {
+		if sid == "" {
+			sid = fmt.Sprintf("chat-%d", time.Now().UnixNano())
+		}
+		title := msg
+		rns := []rune(strings.TrimSpace(msg))
+		if len(rns) > 42 {
+			title = string(rns[:42]) + "…"
+		}
+		updatedSession = aiChatSession{
+			ID:        sid,
+			Title:     title,
+			UpdatedAt: now,
+			Messages:  newMsgs,
+		}
+		sessions = append([]aiChatSession{updatedSession}, sessions...)
+	}
+	saveAISessions(r, sessions)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"reply":     finalReply,
 		"toolCalls": traces,
 		"model":     cfg.Model,
+		"sessionId": updatedSession.ID,
+		"title":     updatedSession.Title,
 	})
 }
