@@ -2294,7 +2294,28 @@ func handleMCP(w http.ResponseWriter, r *http.Request) {
 	case "notifications/initialized":
 		w.WriteHeader(http.StatusNoContent)
 	case "tools/list":
-		tools := []map[string]any{
+		mcpResult(w, req.ID, map[string]any{"tools": getMCPToolDefinitions()})
+	case "tools/call":
+		var params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			mcpError(w, req.ID, -32602, "Invalid params")
+			return
+		}
+		text, isErr := dispatchMCPToolForReq(r, params.Name, params.Arguments)
+		mcpResult(w, req.ID, map[string]any{
+			"content": []map[string]any{{"type": "text", "text": text}},
+			"isError": isErr,
+		})
+	default:
+		mcpError(w, req.ID, -32601, "Method not found")
+	}
+}
+
+func getMCPToolDefinitions() []map[string]any {
+	return []map[string]any{
 			{
 				"name":        "list_files",
 				"description": "List files and permissions inside the WasmOS Linux workspace",
@@ -2410,28 +2431,119 @@ func handleMCP(w http.ResponseWriter, r *http.Request) {
 				"description": "Scan cleanable caches/old logs and largest disk-consuming directories",
 				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			},
+			{
+				"name":        "docker_list",
+				"description": "List Docker containers (id, names, image, state, status, ports) if Docker is installed and permitted",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "docker_action",
+				"description": "Start, stop, restart, pause, unpause, or remove a Docker container",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":     map[string]any{"type": "string", "description": "Container ID or name"},
+						"action": map[string]any{"type": "string", "enum": []string{"start", "stop", "restart", "pause", "unpause", "rm"}},
+					},
+					"required": []string{"id", "action"},
+				},
+			},
+			{
+				"name":        "docker_logs",
+				"description": "Fetch recent logs of a Docker container",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"id": map[string]any{"type": "string", "description": "Container ID or name"}},
+					"required":   []string{"id"},
+				},
+			},
+			{
+				"name":        "cron_list",
+				"description": "List scheduled crontab jobs for the active user",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "cron_run",
+				"description": "Execute a scheduled cron command immediately (subject to terminal safety guard)",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"command": map[string]any{"type": "string"}},
+					"required":   []string{"command"},
+				},
+			},
+			{
+				"name":        "users_list",
+				"description": "List Linux users on the server",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "groups_list",
+				"description": "List Linux groups and shared group directories",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "audit_logs",
+				"description": "Read recent WasmOS audit and security log entries",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "apache_status",
+				"description": "Get Apache2 status, configured virtual hosts, and site health",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "apache_logs",
+				"description": "Read recent Apache2 error/access logs",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "nginx_logs",
+				"description": "Read recent Nginx error/access logs",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "ufw_logs",
+				"description": "Read recent UFW firewall logs",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "system_auth_logs",
+				"description": "Read SSH/sudo authentication logs (journalctl / auth.log, superuser only)",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			},
+			{
+				"name":        "cron_save",
+				"description": "Create a new scheduled cron job for the active user (subject to terminal safety guard)",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"schedule": map[string]any{"type": "string", "description": "5-field cron expression or @daily/@hourly/@reboot"},
+						"command":  map[string]any{"type": "string", "description": "Command to execute"},
+						"comment":  map[string]any{"type": "string", "description": "Optional comment"},
+					},
+					"required": []string{"schedule", "command"},
+				},
+			},
+			{
+				"name":        "proc_kill",
+				"description": "Terminate a running process by PID (restricted users can only terminate their own PIDs)",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"pid":    map[string]any{"type": "integer", "description": "Process ID (> 1)"},
+						"signal": map[string]any{"type": "string", "enum": []string{"TERM", "KILL"}},
+					},
+					"required": []string{"pid"},
+				},
+			},
 		}
-		mcpResult(w, req.ID, map[string]any{"tools": tools})
-	case "tools/call":
-		var params struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			mcpError(w, req.ID, -32602, "Invalid params")
-			return
-		}
-		text, isErr := dispatchMCPTool(params.Name, params.Arguments)
-		mcpResult(w, req.ID, map[string]any{
-			"content": []map[string]any{{"type": "text", "text": text}},
-			"isError": isErr,
-		})
-	default:
-		mcpError(w, req.ID, -32601, "Method not found")
-	}
 }
 
 func dispatchMCPTool(name string, args map[string]any) (string, bool) {
+	return dispatchMCPToolForReq(nil, name, args)
+}
+
+func dispatchMCPToolForReq(origReq *http.Request, name string, args map[string]any) (string, bool) {
 	strArg := func(k string) string {
 		if v, ok := args[k].(string); ok {
 			return v
@@ -2517,7 +2629,7 @@ func dispatchMCPTool(name string, args map[string]any) (string, bool) {
 		if cwd == "" {
 			cwd = "/"
 		}
-		out, errOut, code, newCwd := execInWorkspace(nil, cwd, strArg("command"))
+		out, errOut, code, newCwd := execInWorkspace(origReq, cwd, strArg("command"))
 		res := fmt.Sprintf("cwd: %s\nexitCode: %d\nstdout:\n%s", newCwd, code, out)
 		if errOut != "" {
 			res += "\nstderr:\n" + errOut
@@ -2530,35 +2642,96 @@ func dispatchMCPTool(name string, args map[string]any) (string, bool) {
 		}
 		return strings.Join(out, "\n"), false
 	case "find_files":
-		return callHandlerForMCP(handleFind, fmt.Sprintf("/api/find?path=%s&q=%s", url.QueryEscape(strArg("path")), url.QueryEscape(strArg("q"))))
+		return callHandlerForMCPReq(origReq, handleFind, http.MethodGet, fmt.Sprintf("/api/find?path=%s&q=%s", url.QueryEscape(strArg("path")), url.QueryEscape(strArg("q"))), "")
 	case "system_metrics":
-		return callHandlerForMCP(handleMetrics, "/api/metrics")
+		return callHandlerForMCPReq(origReq, handleMetrics, http.MethodGet, "/api/metrics", "")
 	case "system_diagnostics":
-		return callHandlerForMCP(handleDiagnostics, "/api/diagnostics")
+		return callHandlerForMCPReq(origReq, handleDiagnostics, http.MethodGet, "/api/diagnostics", "")
 	case "tail_logs":
 		lines := 100
 		if v, ok := args["lines"].(float64); ok && v > 0 {
 			lines = int(v)
 		}
-		return callHandlerForMCP(handleLogTail, fmt.Sprintf("/api/logs/tail?source=%s&lines=%d", url.QueryEscape(strArg("source")), lines))
+		return callHandlerForMCPReq(origReq, handleLogTail, http.MethodGet, fmt.Sprintf("/api/logs/tail?source=%s&lines=%d", url.QueryEscape(strArg("source")), lines), "")
 	case "ufw_status":
-		return callHandlerForMCP(handleUfwStatus, "/api/ufw/status")
+		return callHandlerForMCPReq(origReq, handleUfwStatus, http.MethodGet, "/api/ufw/status", "")
 	case "nginx_status":
-		return callHandlerForMCP(handleNginxStatus, "/api/nginx/status")
+		return callHandlerForMCPReq(origReq, handleNginxStatus, http.MethodGet, "/api/nginx/status", "")
 	case "apps_list":
-		return callHandlerForMCP(handleAppsList, "/api/apps/list")
+		return callHandlerForMCPReq(origReq, handleAppsList, http.MethodGet, "/api/apps/list", "")
 	case "disk_cleaner_scan":
-		return callHandlerForMCP(handleCleanerScan, "/api/cleaner/scan")
+		return callHandlerForMCPReq(origReq, handleCleanerScan, http.MethodGet, "/api/cleaner/scan", "")
+	case "docker_list":
+		return callHandlerForMCPReq(origReq, handleDockerList, http.MethodGet, "/api/docker/list", "")
+	case "docker_action":
+		b, _ := json.Marshal(map[string]any{"id": strArg("id"), "action": strArg("action")})
+		return callHandlerForMCPReq(origReq, handleDockerAction, http.MethodPost, "/api/docker/action", string(b))
+	case "docker_logs":
+		return callHandlerForMCPReq(origReq, handleDockerLogs, http.MethodGet, fmt.Sprintf("/api/docker/logs?id=%s", url.QueryEscape(strArg("id"))), "")
+	case "cron_list":
+		return callHandlerForMCPReq(origReq, handleCronList, http.MethodGet, "/api/cron/list", "")
+	case "cron_run":
+		b, _ := json.Marshal(map[string]any{"command": strArg("command")})
+		return callHandlerForMCPReq(origReq, handleCronRun, http.MethodPost, "/api/cron/run", string(b))
+	case "users_list":
+		return callHandlerForMCPReq(origReq, handleUsersList, http.MethodGet, "/api/users/list", "")
+	case "groups_list":
+		return callHandlerForMCPReq(origReq, handleGroupsList, http.MethodGet, "/api/groups/list", "")
+	case "audit_logs":
+		return callHandlerForMCPReq(origReq, handleAuditLogs, http.MethodGet, "/api/audit/logs", "")
+	case "apache_status":
+		return callHandlerForMCPReq(origReq, handleApacheStatus, http.MethodGet, "/api/apache/status", "")
+	case "apache_logs":
+		return callHandlerForMCPReq(origReq, handleApacheLogs, http.MethodGet, "/api/apache/logs", "")
+	case "nginx_logs":
+		return callHandlerForMCPReq(origReq, handleNginxLogs, http.MethodGet, "/api/nginx/logs", "")
+	case "ufw_logs":
+		return callHandlerForMCPReq(origReq, handleUfwLogs, http.MethodGet, "/api/ufw/logs", "")
+	case "system_auth_logs":
+		return callHandlerForMCPReq(origReq, handleSystemAuthLogs, http.MethodGet, "/api/logs/system-auth", "")
+	case "cron_save":
+		b, _ := json.Marshal(map[string]any{"schedule": strArg("schedule"), "command": strArg("command"), "comment": strArg("comment")})
+		return callHandlerForMCPReq(origReq, handleCronSave, http.MethodPost, "/api/cron/save", string(b))
+	case "proc_kill":
+		pid := 0
+		if v, ok := args["pid"].(float64); ok {
+			pid = int(v)
+		}
+		sig := strArg("signal")
+		if sig == "" {
+			sig = "TERM"
+		}
+		b, _ := json.Marshal(map[string]any{"pid": pid, "signal": sig})
+		return callHandlerForMCPReq(origReq, handleProcKill, http.MethodPost, "/api/proc/kill", string(b))
 	default:
 		return "Unknown tool: " + name, true
 	}
 }
 
-func callHandlerForMCP(fn http.HandlerFunc, targetURL string) (string, bool) {
+func callHandlerForMCPReq(origReq *http.Request, fn http.HandlerFunc, method, targetURL, bodyStr string) (string, bool) {
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, targetURL, nil)
+	var bodyReader io.Reader
+	if bodyStr != "" {
+		bodyReader = strings.NewReader(bodyStr)
+	}
+	req := httptest.NewRequest(method, targetURL, bodyReader)
+	if bodyStr != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if origReq != nil {
+		if u := origReq.Header.Get("X-Wasmos-User"); u != "" {
+			req.Header.Set("X-Wasmos-User", u)
+		}
+		if db := origReq.Header.Get("X-Wasmos-DB"); db != "" {
+			req.Header.Set("X-Wasmos-DB", db)
+		}
+	}
 	fn(rec, req)
 	return strings.TrimSpace(rec.Body.String()), rec.Code >= 400
+}
+
+func callHandlerForMCP(fn http.HandlerFunc, targetURL string) (string, bool) {
+	return callHandlerForMCPReq(nil, fn, http.MethodGet, targetURL, "")
 }
 
 // ============================================================
@@ -3674,6 +3847,13 @@ func main() {
 	mux.HandleFunc("/api/cron/toggle", handleCronToggle)
 	mux.HandleFunc("/api/cron/delete", handleCronDelete)
 	mux.HandleFunc("/api/cron/run", handleCronRun)
+	mux.HandleFunc("/api/docker/list", handleDockerList)
+	mux.HandleFunc("/api/docker/action", handleDockerAction)
+	mux.HandleFunc("/api/docker/logs", handleDockerLogs)
+	mux.HandleFunc("/api/ai/config", handleAIConfig)
+	mux.HandleFunc("/api/ai/models", handleAIModels)
+	mux.HandleFunc("/api/ai/chat", handleAIChat)
+	mux.HandleFunc("/api/ai/history", handleAIHistory)
 	mux.HandleFunc("/api/db/test", handleDBTest)
 	mux.HandleFunc("/api/db/schema", handleDBSchema)
 	mux.HandleFunc("/api/db/query", handleDBQuery)

@@ -65,7 +65,7 @@ async function run() {
   assert("API /api/term/exec", term.status === 200 && term.data.stdout.includes("Linux"));
 
   const mcp = await jsonReq("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
-  assert("API /mcp tools/list (16 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 16);
+  assert("API /mcp tools/list (31 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 31);
 
   const proxy22 = await fetch(`${BASE}/proxy/22/`);
   assert("Security: /proxy/22/ blocked", proxy22.status === 400);
@@ -301,6 +301,11 @@ async function run() {
   const cronListRes = await jsonReq("/api/cron/list");
   const cronJs = await (await fetch(`${BASE}/src/modules/cron/cron.js`)).text();
   assert("API /api/cron/list & Cron Window UI", cronListRes.status === 200 && Array.isArray(cronListRes.data.jobs) && html.includes("win-cron") && cronJs.includes("cron-form-card"));
+  const dockerListRes = await jsonReq("/api/docker/list");
+  assert("API /api/docker/list & Monitor Docker Management UI", dockerListRes.status === 200 && typeof dockerListRes.data.installed === "boolean" && typeof dockerListRes.data.canManage === "boolean" && monitorJs.includes("loadDockerContainers"));
+  const aiCfgRes = await jsonReq("/api/ai/config");
+  const aiJs = await (await fetch(`${BASE}/src/modules/ai/ai.js`)).text();
+  assert("API /api/ai/config & AI Assistant Window UI", aiCfgRes.status === 200 && typeof aiCfgRes.data.hasKey === "boolean" && html.includes("win-ai") && aiJs.includes("/api/ai/chat"));
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

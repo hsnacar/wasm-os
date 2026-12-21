@@ -80,8 +80,20 @@ export function initMonitorModule() {
 
       <div id="mon-pane-docker" class="mon-pane" style="display:none;">
         <div class="monitor-card">
-          <h4>Docker Container'ları (docker ps -a)</h4>
-          <pre id="diag-docker" class="diag-pre">-</pre>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h4 style="margin:0;">🐳 Docker Container Yönetimi</h4>
+            <button id="btn-docker-refresh" class="btn btn-sm" type="button">↻ Yenile</button>
+          </div>
+          <div id="diag-docker-wrap">
+            <div id="diag-docker" class="empty">Yükleniyor...</div>
+          </div>
+        </div>
+        <div id="docker-logs-wrap" class="monitor-card" style="display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <strong id="docker-logs-title" style="font-size:12px;">Container Logları</strong>
+            <button id="btn-docker-close-logs" class="btn btn-sm" type="button">×</button>
+          </div>
+          <pre id="docker-logs-pre" class="diag-pre" style="max-height:160px;margin:0;"></pre>
         </div>
       </div>
 
@@ -116,6 +128,11 @@ export function initMonitorModule() {
     btn.addEventListener("click", () => setMonTab(btn.dataset.montab));
   });
   document.getElementById("btn-bench").onclick = runWasmBenchmark;
+  document.getElementById("btn-docker-refresh")?.addEventListener("click", loadDockerContainers);
+  document.getElementById("btn-docker-close-logs")?.addEventListener("click", () => {
+    const w = document.getElementById("docker-logs-wrap");
+    if (w) w.style.display = "none";
+  });
 }
 
 export function setMonTab(tab) {
@@ -241,7 +258,7 @@ export async function loadDiagnostics() {
       }
     }
     document.getElementById("diag-services").textContent = d.services || "systemd yok / erişilemedi";
-    document.getElementById("diag-docker").textContent = d.docker || "Docker yok / erişilemedi";
+    loadDockerContainers();
     document.getElementById("diag-disk").textContent = `${d.diskDF || ""}\n\n${d.inodeDF || ""}`.trim();
 
     const sshd = d.sshd || {};
@@ -261,6 +278,95 @@ export async function loadDiagnostics() {
       portsEl.appendChild(badge);
     }
   } catch {}
+}
+
+export async function loadDockerContainers() {
+  const wrap = document.getElementById("diag-docker-wrap");
+  if (!wrap) return;
+  try {
+    const res = await fetch(apiUrl("/api/docker/list"), { headers: apiHeaders() });
+    const data = await res.json();
+    if (!data.installed) {
+      wrap.innerHTML = `<div class="empty">Docker bu sunucuda kurulu değil.</div>`;
+      return;
+    }
+    if (!data.canManage) {
+      wrap.innerHTML = `<div class="empty">🔒 Docker yönetimi için <code>sudo</code> veya <code>docker</code> grubu yetkisi gereklidir.</div>`;
+      return;
+    }
+    if (data.error) {
+      wrap.innerHTML = `<div class="empty">${escapeHtml(data.error)}</div>`;
+      return;
+    }
+    const list = data.containers || [];
+    if (list.length === 0) {
+      wrap.innerHTML = `<div class="empty">Container bulunamadı.</div>`;
+      return;
+    }
+    let html = `<table class="file-table" style="font-size:11.5px;"><thead><tr><th>Ad</th><th>İmaj</th><th>Durum</th><th>Portlar</th><th style="text-align:right;">İşlemler</th></tr></thead><tbody>`;
+    for (const c of list) {
+      const running = String(c.state || "").toLowerCase() === "running";
+      const badgeColor = running ? "#3fb950" : "var(--muted)";
+      html += `<tr>
+        <td><strong>${escapeHtml(c.names || c.id)}</strong></td>
+        <td><code>${escapeHtml(c.image || "-")}</code></td>
+        <td><span class="perm-badge" style="color:${badgeColor};">${escapeHtml(c.status || c.state || "-")}</span></td>
+        <td><code>${escapeHtml(c.ports || "-")}</code></td>
+        <td style="text-align:right;white-space:nowrap;">
+          ${running
+            ? `<button class="btn btn-sm dk-act-btn" data-id="${escapeHtml(c.names || c.id)}" data-act="stop" style="padding:1px 6px;">⏹</button>
+               <button class="btn btn-sm dk-act-btn" data-id="${escapeHtml(c.names || c.id)}" data-act="restart" style="padding:1px 6px;">↻</button>`
+            : `<button class="btn btn-sm dk-act-btn" data-id="${escapeHtml(c.names || c.id)}" data-act="start" style="padding:1px 6px;">▶</button>`}
+          <button class="btn btn-sm dk-logs-btn" data-id="${escapeHtml(c.names || c.id)}" style="padding:1px 6px;">Log</button>
+          <button class="btn btn-sm btn-danger dk-act-btn" data-id="${escapeHtml(c.names || c.id)}" data-act="rm" style="padding:1px 6px;">Sil</button>
+        </td>
+      </tr>`;
+    }
+    html += `</tbody></table>`;
+    wrap.innerHTML = html;
+
+    wrap.querySelectorAll(".dk-act-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.id;
+        const action = btn.dataset.act;
+        if (action === "rm" && !confirm(`"${id}" container'ı silinsin mi?`)) return;
+        const ares = await fetch(apiUrl("/api/docker/action"), {
+          method: "POST",
+          headers: apiHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ id, action, force: action === "rm" }),
+        });
+        const out = await ares.json().catch(() => ({}));
+        if (!ares.ok) {
+          showNotification(out.error || `Docker ${action} başarısız`, "error");
+          return;
+        }
+        showNotification(`${id}: ${action} tamamlandı.`, "success");
+        loadDockerContainers();
+      };
+    });
+
+    wrap.querySelectorAll(".dk-logs-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.id;
+        const lres = await fetch(apiUrl(`/api/docker/logs?id=${encodeURIComponent(id)}`), { headers: apiHeaders() });
+        const out = await lres.json().catch(() => ({}));
+        if (!lres.ok) {
+          showNotification(out.error || "Log okunamadı", "error");
+          return;
+        }
+        const lw = document.getElementById("docker-logs-wrap");
+        const lt = document.getElementById("docker-logs-title");
+        const lp = document.getElementById("docker-logs-pre");
+        if (lw && lt && lp) {
+          lt.textContent = `Loglar: ${id}`;
+          lp.textContent = out.logs || "(log boş)";
+          lw.style.display = "block";
+        }
+      };
+    });
+  } catch {
+    wrap.innerHTML = `<div class="empty">Docker bilgisi alınamadı.</div>`;
+  }
 }
 
 export function runWasmBenchmark() {

@@ -275,3 +275,10 @@ body {
 :root[data-theme="mono"] .input-val-hint {
   color: #ffffff;
 }
+
+.ai-md-body { line-height: 1.45; }
+.ai-md-body p { margin: 4px 0; }
+.ai-md-body table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 11.5px; }
+.ai-md-body th, .ai-md-body td { border: 1px solid var(--border); padding: 4px 6px; text-align: left; }
+.ai-md-body th { background: rgba(255, 255, 255, 0.06); }
+.ai-md-body code { background: rgba(255, 255, 255, 0.08); padding: 1px 4px; border-radius: 4px; font-size: 11.5px; }

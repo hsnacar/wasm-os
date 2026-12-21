@@ -192,6 +192,36 @@ export function initAccountsModule() {
 
         <div id="cp-pane-mcp" class="mon-pane" style="display:none;">
           <div class="monitor-card">
+            <h4 style="margin-top:0;">✨ Yapay Zeka API Ayarları (NVIDIA NIM / OpenAI Uyumlu)</h4>
+            <p class="subtitle">NVIDIA ücretsiz API (<code>integrate.api.nvidia.com/v1</code>), OpenAI veya yerel Ollama anahtarınızı girerek WasmOS AI Asistanı'nı MCP araçlarıyla kullanabilirsiniz.</p>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px;">
+              <button type="button" class="btn btn-sm ai-preset-btn" data-url="https://integrate.api.nvidia.com/v1" data-model="qwen/qwen4-35b-a3b">🟢 NVIDIA NIM</button>
+              <button type="button" class="btn btn-sm ai-preset-btn" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
+              <button type="button" class="btn btn-sm ai-preset-btn" data-url="http://127.0.0.1:11434/v1" data-model="llama3.1">Ollama (Yerel)</button>
+              <button type="button" id="btn-ai-fetch-models" class="btn btn-sm">↻ Modelleri Getir</button>
+            </div>
+            <div class="acc-form-grid">
+              <div>
+                <label class="field-label" for="ai-cfg-url">API Base URL</label>
+                <input id="ai-cfg-url" class="modal-input" type="text" placeholder="https://integrate.api.nvidia.com/v1" />
+              </div>
+              <div>
+                <label class="field-label" for="ai-cfg-model">Model</label>
+                <input id="ai-cfg-model" class="modal-input" type="text" placeholder="qwen/qwen4-35b-a3b" />
+                <select id="ai-cfg-model-select" class="modal-input" style="display:none;margin-top:4px;"></select>
+              </div>
+              <div style="grid-column:span 2;">
+                <label class="field-label" for="ai-cfg-key">API Anahtarı (nvapi-... / sk-...)</label>
+                <input id="ai-cfg-key" class="modal-input" type="password" placeholder="nvapi-..." />
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+              <button id="btn-ai-cfg-save" class="btn btn-primary btn-sm" type="button">Kaydet</button>
+              <button id="btn-ai-open-win" class="btn btn-sm" type="button">🤖 AI Asistanı Aç</button>
+              <span id="ai-cfg-status" class="subtitle-inline"></span>
+            </div>
+          </div>
+          <div class="monitor-card" style="margin-top:10px;">
             <h4 data-i18n="cpMcpTitle">MCP Sunucusu (AI Agent Entegrasyonu)</h4>
             <div style="display:flex;gap:8px;align-items:center;margin:6px 0;">
               <code id="cp-mcp-url">/mcp</code>
@@ -241,6 +271,61 @@ export function initAccountsModule() {
       loadMcpToolsIntoCp();
       refreshTermAllowlistUI();
     },
+  });
+
+  document.querySelectorAll(".ai-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const u = document.getElementById("ai-cfg-url");
+      const m = document.getElementById("ai-cfg-model");
+      if (u) u.value = btn.dataset.url || "";
+      if (m) m.value = btn.dataset.model || "";
+    });
+  });
+
+  document.getElementById("btn-ai-cfg-save")?.addEventListener("click", async () => {
+    const baseUrl = document.getElementById("ai-cfg-url")?.value.trim() || "";
+    const model = document.getElementById("ai-cfg-model")?.value.trim() || "";
+    const apiKey = document.getElementById("ai-cfg-key")?.value.trim() || "";
+    const { ok, data } = await apiJson("/api/ai/config", { baseUrl, model, apiKey });
+    if (!ok) {
+      showNotification(data.error || "AI ayarları kaydedilemedi", "error");
+      return;
+    }
+    const keyEl = document.getElementById("ai-cfg-key");
+    if (keyEl) keyEl.value = "";
+    const st = document.getElementById("ai-cfg-status");
+    if (st) st.textContent = data.hasKey ? `✓ Kayıtlı (${data.keyPreview})` : "Kaydedildi";
+    showNotification("AI API ayarları kaydedildi.", "success");
+  });
+
+  document.getElementById("btn-ai-open-win")?.addEventListener("click", () => {
+    openWindow("win-ai");
+  });
+
+  document.getElementById("btn-ai-fetch-models")?.addEventListener("click", async () => {
+    const baseUrl = document.getElementById("ai-cfg-url")?.value.trim() || "";
+    const sel = document.getElementById("ai-cfg-model-select");
+    const inp = document.getElementById("ai-cfg-model");
+    if (!sel) return;
+    const res = await fetch(apiUrl(`/api/ai/models?baseUrl=${encodeURIComponent(baseUrl)}`), { headers: apiHeaders() });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showNotification(data.error || "Modeller alınamadı", "error");
+      return;
+    }
+    const list = data.models || [];
+    sel.innerHTML = `<option value="">-- Model Seç (${list.length}) --</option>`;
+    for (const m of list) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = m.tools ? `🔧 ${m.id}` : m.id;
+      sel.appendChild(opt);
+    }
+    sel.style.display = "block";
+    sel.onchange = () => {
+      if (sel.value && inp) inp.value = sel.value;
+    };
+    showNotification(`${list.length} aktif model listelendi.`, "success");
   });
 
   document.getElementById("btn-cp-term-allow-add")?.addEventListener("click", async () => {
@@ -1112,7 +1197,24 @@ export function switchCpSection(section) {
   if (section === "browserPerms") renderAllowedHostsUI();
   if (section === "tools") refreshTermAllowlistUI();
   if (section === "backup") refreshStorageInfo();
-  if (section === "mcp") loadMcpToolsIntoCp();
+  if (section === "mcp") {
+    loadMcpToolsIntoCp();
+    refreshAIConfigUI();
+  }
+}
+
+export async function refreshAIConfigUI() {
+  try {
+    const res = await fetch(apiUrl("/api/ai/config"), { headers: apiHeaders() });
+    if (!res.ok) return;
+    const data = await res.json();
+    const u = document.getElementById("ai-cfg-url");
+    const m = document.getElementById("ai-cfg-model");
+    const st = document.getElementById("ai-cfg-status");
+    if (u) u.value = data.baseUrl || "";
+    if (m) m.value = data.model || "";
+    if (st) st.textContent = data.hasKey ? `✓ Anahtar kayıtlı (${data.keyPreview})` : "Henüz anahtar girilmedi";
+  } catch {}
 }
 
 export async function refreshTermAllowlistUI() {
