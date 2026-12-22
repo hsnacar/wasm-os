@@ -2,87 +2,38 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 )
 
-func TestXLSXAndDOCXRoundTrip(t *testing.T) {
-	rows := [][]string{
-		{"Name", "Amount", "Note"},
-		{"Server", "12.5", "VPS & hosting"},
-		{"Domain", "15", "Annual"},
+func TestOfficeDockerHelpersAndValidation(t *testing.T) {
+	if p, err := validateOfficePort(0); err != nil || p != officeDefaultPort {
+		t.Fatalf("expected default port %d, got %d (%v)", officeDefaultPort, p, err)
 	}
-	xb, err := buildXLSX(rows)
-	if err != nil {
-		t.Fatalf("buildXLSX failed: %v", err)
+	if _, err := validateOfficePort(8080); err == nil {
+		t.Fatalf("expected error for restricted port 8080")
 	}
-	gotRows, err := parseXLSX(xb)
-	if err != nil {
-		t.Fatalf("parseXLSX failed: %v", err)
-	}
-	if len(gotRows) != 3 || gotRows[1][0] != "Server" || gotRows[1][1] != "12.5" || gotRows[1][2] != "VPS & hosting" {
-		t.Fatalf("unexpected xlsx roundtrip rows: %+v", gotRows)
+	if _, err := validateOfficePort(80); err == nil {
+		t.Fatalf("expected error for privileged port 80")
 	}
 
-	paras := []string{"WasmOS Office Test", "Second paragraph with <special> & chars."}
-	db, err := buildDOCX(paras)
-	if err != nil {
-		t.Fatalf("buildDOCX failed: %v", err)
+	exists, running, img, port := parseOfficeInspect("true|lscr.io/linuxserver/libreoffice:latest|13000")
+	if !exists || !running || img != officeDefaultImage || port != 13000 {
+		t.Fatalf("unexpected inspect parse: exists=%v running=%v img=%q port=%d", exists, running, img, port)
 	}
-	gotParas, err := parseDOCX(db)
-	if err != nil {
-		t.Fatalf("parseDOCX failed: %v", err)
-	}
-	if len(gotParas) != 2 || gotParas[0] != "WasmOS Office Test" || gotParas[1] != "Second paragraph with <special> & chars." {
-		t.Fatalf("unexpected docx roundtrip paragraphs: %+v", gotParas)
-	}
-}
 
-func TestOfficeSaveAndOpenHandlers(t *testing.T) {
-	oldWS := workspaceRoot
-	tmp := t.TempDir()
-	workspaceRoot = tmp
-	defer func() { workspaceRoot = oldWS }()
+	exists2, running2, _, _ := parseOfficeInspect("")
+	if exists2 || running2 {
+		t.Fatalf("expected empty inspect to report exists=false")
+	}
 
-	// Save & open .xlsx
-	body, _ := json.Marshal(map[string]any{
-		"path": "budget.xlsx",
-		"kind": "sheet",
-		"rows": [][]string{{"Item", "Cost"}, {"CPU", "40"}},
-	})
-	req := httptest.NewRequest(http.MethodPost, "/api/office/save", bytes.NewReader(body))
+	// Unsupported action or unauthorized user must be rejected
+	req := httptest.NewRequest(http.MethodPost, "/api/office/action", bytes.NewBufferString(`{"action":"invalid"}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	handleOfficeSave(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("office save failed (%d): %s", w.Code, w.Body.String())
-	}
-
-	openReq := httptest.NewRequest(http.MethodGet, "/api/office/open?path=budget.xlsx", nil)
-	ow := httptest.NewRecorder()
-	handleOfficeOpen(ow, openReq)
-	if ow.Code != http.StatusOK {
-		t.Fatalf("office open failed (%d): %s", ow.Code, ow.Body.String())
-	}
-	var out struct {
-		Kind string     `json:"kind"`
-		Rows [][]string `json:"rows"`
-	}
-	if err := json.Unmarshal(ow.Body.Bytes(), &out); err != nil {
-		t.Fatalf("decode failed: %v", err)
-	}
-	if out.Kind != "sheet" || len(out.Rows) != 2 || out.Rows[1][0] != "CPU" || out.Rows[1][1] != "40" {
-		t.Fatalf("unexpected office open output: %+v", out)
-	}
-
-	// Path traversal blocked
-	badReq := httptest.NewRequest(http.MethodGet, "/api/office/open?path="+filepath.Join("..", "etc", "passwd"), nil)
-	bw := httptest.NewRecorder()
-	handleOfficeOpen(bw, badReq)
-	if bw.Code != http.StatusForbidden && bw.Code != http.StatusNotFound {
-		t.Fatalf("expected 403 or 404 for traversal, got %d", bw.Code)
+	handleOfficeAction(w, req)
+	if w.Code != http.StatusBadRequest && w.Code != http.StatusForbidden {
+		t.Fatalf("expected 400 or 403, got %d: %s", w.Code, w.Body.String())
 	}
 }

@@ -2606,26 +2606,9 @@ func getMCPToolDefinitions() []map[string]any {
 				},
 			},
 			{
-				"name":        "office_read",
-				"description": "Read a spreadsheet (.csv, .tsv, .xlsx) or document (.docx, .md) from the server",
-				"inputSchema": map[string]any{
-					"type":       "object",
-					"properties": map[string]any{"path": map[string]any{"type": "string", "description": "File path"}},
-					"required":   []string{"path"},
-				},
-			},
-			{
-				"name":        "office_create",
-				"description": "Create or save a spreadsheet (.csv, .xlsx) or document (.docx, .md) on the server",
-				"inputSchema": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path":    map[string]any{"type": "string", "description": "Target file path"},
-						"rows":    map[string]any{"type": "array", "description": "2D array of cell strings for .csv/.xlsx"},
-						"content": map[string]any{"type": "string", "description": "Text content for .docx/.md"},
-					},
-					"required": []string{"path"},
-				},
+				"name":        "office_status",
+				"description": "Get LibreOffice Docker container status (installed, running, port, docsDir)",
+				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			},
 		}
 }
@@ -2837,16 +2820,8 @@ func dispatchMCPToolForReq(origReq *http.Request, name string, args map[string]a
 			"namespace": strArg("namespace"),
 		})
 		return callHandlerForMCPReq(origReq, handleK8sAction, http.MethodPost, "/api/k8s/action", string(bodyBytes))
-	case "office_read":
-		p := strArg("path")
-		return callHandlerForMCPReq(origReq, handleOfficeOpen, http.MethodGet, "/api/office/open?path="+url.QueryEscape(p), "")
-	case "office_create":
-		bodyBytes, _ := json.Marshal(map[string]any{
-			"path":    strArg("path"),
-			"rows":    args["rows"],
-			"content": strArg("content"),
-		})
-		return callHandlerForMCPReq(origReq, handleOfficeSave, http.MethodPost, "/api/office/save", string(bodyBytes))
+	case "office_status":
+		return callHandlerForMCPReq(origReq, handleOfficeStatus, http.MethodGet, "/api/office/status", "")
 	default:
 		return "Unknown tool: " + name, true
 	}
@@ -4048,8 +4023,8 @@ func main() {
 	mux.HandleFunc("/api/k8s/status", handleK8sStatus)
 	mux.HandleFunc("/api/k8s/action", handleK8sAction)
 	mux.HandleFunc("/api/k8s/logs", handleK8sLogs)
-	mux.HandleFunc("/api/office/open", handleOfficeOpen)
-	mux.HandleFunc("/api/office/save", handleOfficeSave)
+	mux.HandleFunc("/api/office/status", handleOfficeStatus)
+	mux.HandleFunc("/api/office/action", handleOfficeAction)
 	mux.HandleFunc("/api/nginx/status", handleNginxStatus)
 	mux.HandleFunc("/api/nginx/site", handleNginxSite)
 	mux.HandleFunc("/api/nginx/save", handleNginxSave)
