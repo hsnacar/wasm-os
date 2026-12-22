@@ -4,7 +4,7 @@
 import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { apiUrl, apiHeaders } from "../../core/api.js";
-import { escapeHtml, maskIP, maskIPsInText } from "../../core/state.js";
+import { escapeHtml, maskIP, maskIPsInText, runtime } from "../../core/state.js";
 import { showNotification } from "../../core/notify.js";
 import { closeWindow } from "../../core/windowManager.js";
 import { t } from "../../core/i18n.js";
@@ -68,9 +68,9 @@ export function initFail2banModule() {
       {
         className: "view-tabs",
         items: [
-          { type: "button", className: "tab active", text: t("f2bTabJails"), dataset: { f2btab: "jails" } },
-          { type: "button", className: "tab", text: t("f2bTabSettings"), dataset: { f2btab: "settings" } },
-          { type: "button", className: "tab", text: t("f2bTabLogs"), dataset: { f2btab: "logs" } },
+          { type: "button", className: "tab active", text: t("f2bTabJails"), dataset: { f2btab: "jails", i18n: "f2bTabJails" } },
+          { type: "button", className: "tab", text: t("f2bTabSettings"), dataset: { f2btab: "settings", i18n: "f2bTabSettings" } },
+          { type: "button", className: "tab", text: t("f2bTabLogs"), dataset: { f2btab: "logs", i18n: "f2bTabLogs" } },
         ],
       },
       {
@@ -80,6 +80,7 @@ export function initFail2banModule() {
             id: "btn-f2b-toggle-ban",
             className: "btn btn-sm",
             text: t("f2bBanBtn"),
+            dataset: { i18n: "f2bBanBtn" },
             onClick: () => {
               const f = document.getElementById("f2b-ban-form");
               if (f) f.style.display = f.style.display === "none" ? "block" : "none";
@@ -89,7 +90,8 @@ export function initFail2banModule() {
             type: "button",
             id: "btn-f2b-refresh",
             className: "btn btn-sm",
-            text: "↻ Yenile",
+            text: t("refresh"),
+            dataset: { i18n: "refresh" },
             onClick: () => (f2bTab === "logs" ? loadFail2banLogs() : loadFail2banStatus()),
           },
         ],
@@ -101,19 +103,19 @@ export function initFail2banModule() {
     <div style="display:flex;flex-direction:column;gap:10px;padding:12px;height:100%;overflow:auto;">
       <div id="f2b-pane-jails" style="display:flex;flex-direction:column;gap:10px;">
         <div id="f2b-install-card" class="monitor-card" style="display:none;">
-          <h4 style="margin-top:0;">${t("f2bInstallTitle")}</h4>
-          <p class="subtitle" style="margin:0 0 10px;">${t("f2bInstallDesc")}</p>
+          <h4 style="margin-top:0;" data-i18n="f2bInstallTitle">${t("f2bInstallTitle")}</h4>
+          <p class="subtitle" style="margin:0 0 10px;" data-i18n="f2bInstallDesc">${t("f2bInstallDesc")}</p>
           <div id="f2b-install-fields"></div>
           <div style="margin-top:10px;display:flex;justify-content:flex-end;">
-            <button id="btn-f2b-install" class="btn btn-primary btn-sm" type="button">${t("f2bInstallBtn")}</button>
+            <button id="btn-f2b-install" class="btn btn-primary btn-sm" type="button" data-i18n="f2bInstallBtn">${t("f2bInstallBtn")}</button>
           </div>
         </div>
         <div id="f2b-ban-form" class="monitor-card" style="display:none;">
-          <h4 style="margin-top:0;">${t("f2bManualTitle")}</h4>
+          <h4 style="margin-top:0;" data-i18n="f2bManualTitle">${t("f2bManualTitle")}</h4>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <select id="f2b-ban-jail" class="modal-input" style="width:150px;"></select>
             <input id="f2b-ban-ip" class="modal-input" type="text" placeholder="192.0.2.50" style="flex:1;min-width:150px;" />
-            <button id="btn-f2b-ban-submit" class="btn btn-danger btn-sm" type="button">${t("f2bBanConfirm")}</button>
+            <button id="btn-f2b-ban-submit" class="btn btn-danger btn-sm" type="button" data-i18n="f2bBanConfirm">${t("f2bBanConfirm")}</button>
           </div>
         </div>
         <div id="f2b-jails-list" style="display:flex;flex-direction:column;gap:8px;">
@@ -122,10 +124,10 @@ export function initFail2banModule() {
       </div>
 
       <div id="f2b-pane-settings" class="monitor-card" style="display:none;">
-        <h4 style="margin-top:0;">${t("f2bCfgTitle")}</h4>
+        <h4 style="margin-top:0;" data-i18n="f2bCfgTitle">${t("f2bCfgTitle")}</h4>
         <div id="f2b-settings-fields"></div>
         <div style="margin-top:10px;display:flex;justify-content:flex-end;">
-          <button id="btn-f2b-save-cfg" class="btn btn-primary btn-sm" type="button">${t("f2bSaveCfgBtn")}</button>
+          <button id="btn-f2b-save-cfg" class="btn btn-primary btn-sm" type="button" data-i18n="f2bSaveCfgBtn">${t("f2bSaveCfgBtn")}</button>
         </div>
       </div>
 
@@ -222,6 +224,12 @@ export function initFail2banModule() {
     document.getElementById("f2b-ban-form").style.display = "none";
     showNotification(`${ip} (${jail}) ${t("f2bBannedMsg")}`, "success");
     loadFail2banStatus();
+  });
+
+  runtime.onLanguageChange.push(() => {
+    if (document.getElementById("win-fail2ban")?.style.display !== "none") {
+      loadFail2banStatus();
+    }
   });
 
   checkFail2banAvailability();
