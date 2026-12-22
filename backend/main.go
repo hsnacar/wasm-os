@@ -3944,6 +3944,8 @@ func main() {
 	mux.HandleFunc("/api/fail2ban/ban", handleFail2banBan)
 	mux.HandleFunc("/api/fail2ban/unban", handleFail2banUnban)
 	mux.HandleFunc("/api/fail2ban/logs", handleFail2banLogs)
+	mux.HandleFunc("/api/fail2ban/install", handleFail2banInstall)
+	mux.HandleFunc("/api/fail2ban/config", handleFail2banConfig)
 	mux.HandleFunc("/api/mail/status", handleMailStatus)
 	mux.HandleFunc("/api/mail/queue", handleMailQueueAction)
 	mux.HandleFunc("/api/mail/logs", handleMailLogs)
