@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -334,10 +335,18 @@ func handleVPSDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Restart remote server on 127.0.0.1:18080 (use [s]erver so pgrep never matches sh -c itself)
+	// 4. Install/update systemd service when available (persists across VPS reboots), with setsid fallback
+	unitContent := buildSystemdUnit(req.SSHUser, remoteDir)
+	unitB64 := base64Encode(unitContent)
+	sudoPrefix := buildRemoteSudoPrefix(req.SSHUser, req.Password)
 	startCmd := fmt.Sprintf(
-		`for p in $(pgrep -f %q 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; sleep 1; mv %q/server.new %q/server && cd %q && (WORKSPACE_DIR=/ WEB_DIR=%q/web BIND_ADDR=127.0.0.1:18080 PROFILE_FILE=%q/profile.json setsid %q/server > %q/wasmos.log 2>&1 < /dev/null &)`,
-		remoteDir+"/[s]erver", remoteDir, remoteDir, remoteDir, remoteDir, remoteDir, remoteDir, remoteDir,
+		`for p in $(pgrep -f %q 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; sleep 1; mv %q/server.new %q/server; `+
+			`if command -v systemctl >/dev/null 2>&1 && %s sh -c 'echo %q | base64 -d > /etc/systemd/system/wasmos.service && systemctl daemon-reload && systemctl enable wasmos.service && systemctl restart wasmos.service' 2>/dev/null; then `+
+			`true; `+
+			`else cd %q && (WORKSPACE_DIR=/ WEB_DIR=%q/web BIND_ADDR=127.0.0.1:18080 PROFILE_FILE=%q/profile.json setsid %q/server > %q/wasmos.log 2>&1 < /dev/null &); fi`,
+		remoteDir+"/[s]erver", remoteDir, remoteDir,
+		sudoPrefix, unitB64,
+		remoteDir, remoteDir, remoteDir, remoteDir, remoteDir,
 	)
 	sess, err := client.NewSession()
 	if err != nil {
@@ -460,9 +469,11 @@ func handleVPSUninstall(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 
+	sudoPrefix := buildRemoteSudoPrefix(req.SSHUser, req.Password)
 	cmd := fmt.Sprintf(
-		`for p in $(pgrep -f %q 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; sleep 1; rm -rf %q`,
-		remoteDir+"/[s]erver", remoteDir,
+		`if command -v systemctl >/dev/null 2>&1; then %s sh -c 'systemctl stop wasmos.service 2>/dev/null || true; systemctl disable wasmos.service 2>/dev/null || true; rm -f /etc/systemd/system/wasmos.service; systemctl daemon-reload 2>/dev/null || true' 2>/dev/null || true; fi; `+
+			`for p in $(pgrep -f %q 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done; sleep 1; rm -rf %q`,
+		sudoPrefix, remoteDir+"/[s]erver", remoteDir,
 	)
 	if out, err := runSSHCommand(client, cmd, nil); err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("uninstall failed: %v (%s)", err, out))
@@ -533,4 +544,49 @@ func handleVPSTunnelProxy(w http.ResponseWriter, r *http.Request) {
 	r.URL.Path = subPath
 	r.Host = "127.0.0.1:18080"
 	t.proxy.ServeHTTP(w, r)
+}
+
+func buildSystemdUnit(sshUser, remoteDir string) string {
+	user := strings.TrimSpace(sshUser)
+	if user == "" {
+		user = "ubuntu"
+	}
+	dir := strings.TrimRight(strings.TrimSpace(remoteDir), "/")
+	return fmt.Sprintf(`[Unit]
+Description=WasmOS Linux Explorer Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%s
+WorkingDirectory=%s
+Environment=BIND_ADDR=127.0.0.1:18080
+Environment=WORKSPACE_DIR=/
+Environment=PROFILE_FILE=%s/profile.json
+Environment=WEB_DIR=%s/web
+ExecStart=%s/server
+Restart=always
+RestartSec=3
+StandardOutput=append:%s/wasmos.log
+StandardError=append:%s/wasmos.log
+
+[Install]
+WantedBy=multi-user.target
+`, user, dir, dir, dir, dir, dir, dir)
+}
+
+func buildRemoteSudoPrefix(sshUser, sshPassword string) string {
+	if strings.TrimSpace(sshUser) == "root" {
+		return ""
+	}
+	if sshPassword != "" {
+		// Shell-escape single quotes by using %q via fmt.Sprintf
+		return fmt.Sprintf("printf '%%s\\n' %q | sudo -S -p ''", sshPassword)
+	}
+	return "sudo -n"
+}
+
+func base64Encode(s string) string {
+	return base64.StdEncoding.EncodeToString([]byte(s))
 }
