@@ -3524,6 +3524,12 @@ func detectPkgManager() string {
 	if _, err := exec.LookPath("apt-get"); err == nil {
 		return "apt"
 	}
+	if _, err := exec.LookPath("dnf"); err == nil {
+		return "dnf"
+	}
+	if _, err := exec.LookPath("pacman"); err == nil {
+		return "pacman"
+	}
 	if _, err := exec.LookPath("apk"); err == nil {
 		return "apk"
 	}
@@ -3612,6 +3618,56 @@ func handleAppsList(w http.ResponseWriter, r *http.Request) {
 				upgradable = append(upgradable, map[string]string{"name": fields[0], "version": fields[0], "newVersion": fields[2]})
 			}
 		}
+	} else if mgr == "dnf" {
+		out, _ := runCmdOut(10*time.Second, "rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{SUMMARY}\n")
+		for _, line := range strings.Split(out, "\n") {
+			if line == "" {
+				continue
+			}
+			parts := strings.SplitN(line, "\t", 3)
+			ver := ""
+			desc := ""
+			if len(parts) > 1 {
+				ver = parts[1]
+			}
+			if len(parts) > 2 {
+				desc = parts[2]
+			}
+			installed = append(installed, map[string]string{"name": parts[0], "version": ver, "summary": desc})
+		}
+		upOut, _ := runCmdOut(15*time.Second, "dnf", "check-update", "-q")
+		for _, line := range strings.Split(upOut, "\n") {
+			fields := strings.Fields(strings.TrimSpace(line))
+			if len(fields) >= 2 && strings.Contains(fields[0], ".") {
+				name := strings.SplitN(fields[0], ".", 2)[0]
+				upgradable = append(upgradable, map[string]string{"name": name, "version": "-", "newVersion": fields[1]})
+			}
+		}
+	} else if mgr == "pacman" {
+		out, _ := runCmdOut(10*time.Second, "pacman", "-Q")
+		for _, line := range strings.Split(out, "\n") {
+			trimmed := strings.TrimSpace(line)
+			low := strings.ToLower(trimmed)
+			if trimmed == "" || strings.HasPrefix(low, "warning:") || strings.HasPrefix(low, "error:") {
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) == 2 {
+				installed = append(installed, map[string]string{"name": fields[0], "version": fields[1], "summary": "Arch/Manjaro package"})
+			}
+		}
+		upOut, _ := runCmdOut(10*time.Second, "pacman", "-Qu")
+		for _, line := range strings.Split(upOut, "\n") {
+			trimmed := strings.TrimSpace(line)
+			low := strings.ToLower(trimmed)
+			if trimmed == "" || strings.HasPrefix(low, "warning:") || strings.HasPrefix(low, "error:") {
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) >= 4 && fields[2] == "->" {
+				upgradable = append(upgradable, map[string]string{"name": fields[0], "version": fields[1], "newVersion": fields[3]})
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -3636,10 +3692,14 @@ func handleAppsUpdate(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if mgr == "apt" {
 		out, err = runPrivileged(60*time.Second, "apt-get", "update")
+	} else if mgr == "dnf" {
+		out, err = runPrivileged(60*time.Second, "dnf", "makecache")
+	} else if mgr == "pacman" {
+		out, err = runPrivileged(60*time.Second, "pacman", "-Sy")
 	} else if mgr == "apk" {
 		out, err = runPrivileged(60*time.Second, "apk", "update")
 	} else {
-		writeErr(w, http.StatusBadRequest, "no supported package manager (apt/apk)")
+		writeErr(w, http.StatusBadRequest, "no supported package manager (apt/dnf/pacman/apk)")
 		return
 	}
 	if err != nil {
@@ -3663,10 +3723,14 @@ func handleAppsUpgrade(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if mgr == "apt" {
 		out, err = runPrivileged(180*time.Second, "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "upgrade", "-y")
+	} else if mgr == "dnf" {
+		out, err = runPrivileged(180*time.Second, "dnf", "upgrade", "-y")
+	} else if mgr == "pacman" {
+		out, err = runPrivileged(180*time.Second, "pacman", "-Syu", "--noconfirm")
 	} else if mgr == "apk" {
 		out, err = runPrivileged(180*time.Second, "apk", "upgrade")
 	} else {
-		writeErr(w, http.StatusBadRequest, "no supported package manager (apt/apk)")
+		writeErr(w, http.StatusBadRequest, "no supported package manager (apt/dnf/pacman/apk)")
 		return
 	}
 	if err != nil {

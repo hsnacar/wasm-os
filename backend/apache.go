@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,6 +12,16 @@ import (
 	"strings"
 	"time"
 )
+
+func runApacheConfigTest() (string, error) {
+	if _, err := exec.LookPath("apache2ctl"); err == nil {
+		return runPrivileged(5*time.Second, "apache2ctl", "configtest")
+	}
+	if _, err := exec.LookPath("httpd"); err == nil {
+		return runPrivileged(5*time.Second, "httpd", "-t")
+	}
+	return "apache2ctl/httpd not found", fmt.Errorf("apache binary not found")
+}
 
 func findApacheBin() string {
 	for _, name := range []string{"apache2ctl", "apache2", "httpd"} {
@@ -199,9 +210,9 @@ func handleApacheSite(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if out, err := runPrivileged(5*time.Second, "apache2ctl", "configtest"); err != nil {
+		if out, err := runApacheConfigTest(); err != nil {
 			_ = os.WriteFile(req.Path, prev, 0644)
-			writeErr(w, http.StatusBadRequest, "apache2ctl configtest failed (reverted): "+out)
+			writeErr(w, http.StatusBadRequest, "apache configtest failed (reverted): "+out)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Syntax OK"})
@@ -220,12 +231,29 @@ func handleApacheReload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "superuser privileges required")
 		return
 	}
-	if out, err := runPrivileged(5*time.Second, "apache2ctl", "configtest"); err != nil {
+	if out, err := runApacheConfigTest(); err != nil {
 		writeErr(w, http.StatusBadRequest, "configtest failed: "+out)
 		return
 	}
-	if out, err := runPrivileged(5*time.Second, "systemctl", "reload", "apache2"); err != nil {
-		if out2, err2 := runPrivileged(5*time.Second, "apache2ctl", "graceful"); err2 != nil {
+	svc := "apache2"
+	if _, err := exec.LookPath("apache2ctl"); err != nil {
+		svc = "httpd"
+	}
+	if out, err := runPrivileged(5*time.Second, "systemctl", "reload", svc); err != nil {
+		gracefulCmd := "apache2ctl"
+		gracefulArg := "graceful"
+		if svc == "httpd" {
+			gracefulCmd = "httpd"
+			gracefulArg = "-k"
+		}
+		var out2 string
+		var err2 error
+		if svc == "httpd" {
+			out2, err2 = runPrivileged(5*time.Second, gracefulCmd, gracefulArg, "graceful")
+		} else {
+			out2, err2 = runPrivileged(5*time.Second, gracefulCmd, gracefulArg)
+		}
+		if err2 != nil {
 			writeErr(w, http.StatusBadRequest, out+" / "+out2)
 			return
 		}

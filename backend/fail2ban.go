@@ -297,10 +297,12 @@ func handleFail2banInstall(w http.ResponseWriter, r *http.Request) {
 		installCmd = "dnf install -y -q fail2ban"
 	case func() bool { _, e := exec.LookPath("yum"); return e == nil }():
 		installCmd = "yum install -y -q fail2ban"
+	case func() bool { _, e := exec.LookPath("pacman"); return e == nil }():
+		installCmd = "pacman -Sy --noconfirm fail2ban"
 	case func() bool { _, e := exec.LookPath("apk"); return e == nil }():
 		installCmd = "apk add --no-cache fail2ban"
 	default:
-		writeErr(w, http.StatusBadRequest, "unsupported package manager (apt-get/dnf/yum/apk not found)")
+		writeErr(w, http.StatusBadRequest, "unsupported package manager (apt-get/dnf/yum/pacman/apk not found)")
 		return
 	}
 

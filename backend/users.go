@@ -245,7 +245,7 @@ func handleUsersCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.GrantSudo {
-		_, _ = runPrivileged(5*time.Second, "usermod", "-aG", "sudo", uname)
+		_, _ = runPrivileged(5*time.Second, "usermod", "-aG", detectSudoGroup(), uname)
 	}
 
 	theme := strings.TrimSpace(req.Theme)
@@ -260,6 +260,25 @@ func handleUsersCreate(w http.ResponseWriter, r *http.Request) {
 
 	logAudit(r, "user_create", uname, fmt.Sprintf("sudo=%v,theme=%s", req.GrantSudo, theme))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "username": uname})
+}
+
+func detectSudoGroup() string {
+	data, err := os.ReadFile("/etc/group")
+	if err == nil {
+		hasWheel := false
+		for _, ln := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(ln, "sudo:") {
+				return "sudo"
+			}
+			if strings.HasPrefix(ln, "wheel:") {
+				hasWheel = true
+			}
+		}
+		if hasWheel {
+			return "wheel"
+		}
+	}
+	return "sudo"
 }
 
 func handleUsersDelete(w http.ResponseWriter, r *http.Request) {
