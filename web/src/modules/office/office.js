@@ -12,6 +12,75 @@ import { t } from "../../core/i18n.js";
 
 let lastOfficeStatus = null;
 
+const ONLINE_TOOL_CATEGORIES = [
+  {
+    titleKey: "officeCatOffice",
+    tools: [
+      { icon: "📄", name: "Google Docs", descKey: "officeDescGDocs", url: "https://docs.google.com", pattern: "*.google.com" },
+      { icon: "📊", name: "Google Sheets", descKey: "officeDescGSheets", url: "https://sheets.google.com", pattern: "*.google.com" },
+      { icon: "📘", name: "Microsoft 365", descKey: "officeDescM365", url: "https://www.office.com", pattern: "*.office.com" },
+      { icon: "🔐", name: "CryptPad", descKey: "officeDescCryptpad", url: "https://cryptpad.fr", pattern: "*.cryptpad.fr" },
+      { icon: "📐", name: "Overleaf", descKey: "officeDescOverleaf", url: "https://www.overleaf.com", pattern: "*.overleaf.com" },
+      { icon: "📝", name: "Notion", descKey: "officeDescNotion", url: "https://www.notion.so", pattern: "*.notion.so" },
+    ],
+  },
+  {
+    titleKey: "officeCatDesign",
+    tools: [
+      { icon: "🎨", name: "Figma", descKey: "officeDescFigma", url: "https://www.figma.com", pattern: "*.figma.com" },
+      { icon: "🖌️", name: "Penpot", descKey: "officeDescPenpot", url: "https://design.penpot.app", pattern: "*.penpot.app" },
+      { icon: "🖼️", name: "Photopea", descKey: "officeDescPhotopea", url: "https://www.photopea.com", pattern: "*.photopea.com" },
+      { icon: "✏️", name: "Excalidraw", descKey: "officeDescExcalidraw", url: "https://excalidraw.com", pattern: "*.excalidraw.com" },
+      { icon: "🔀", name: "Draw.io", descKey: "officeDescDrawio", url: "https://app.diagrams.net", pattern: "*.diagrams.net" },
+      { icon: "✨", name: "Canva", descKey: "officeDescCanva", url: "https://www.canva.com", pattern: "*.canva.com" },
+    ],
+  },
+  {
+    titleKey: "officeCatDev",
+    tools: [
+      { icon: "💻", name: "VS Code Web", descKey: "officeDescVscode", url: "https://vscode.dev", pattern: "*.vscode.dev" },
+      { icon: "🚀", name: "Hoppscotch", descKey: "officeDescHoppscotch", url: "https://hoppscotch.io", pattern: "*.hoppscotch.io" },
+      { icon: "⚡", name: "StackBlitz", descKey: "officeDescStackblitz", url: "https://stackblitz.com", pattern: "*.stackblitz.com" },
+      { icon: "🔎", name: "Regex101", descKey: "officeDescRegex101", url: "https://regex101.com", pattern: "*.regex101.com" },
+      { icon: "🌳", name: "JSON Crack", descKey: "officeDescJsoncrack", url: "https://jsoncrack.com/editor", pattern: "*.jsoncrack.com" },
+      { icon: "⏰", name: "Crontab Guru", descKey: "officeDescCrontab", url: "https://crontab.guru", pattern: "*.crontab.guru" },
+    ],
+  },
+  {
+    titleKey: "officeCatMedia",
+    tools: [
+      { icon: "🗜️", name: "Squoosh", descKey: "officeDescSquoosh", url: "https://squoosh.app", pattern: "*.squoosh.app" },
+      { icon: "🧩", name: "SVGOMG", descKey: "officeDescSvgomg", url: "https://jakearchibald.github.io/svgomg/", pattern: "jakearchibald.github.io" },
+    ],
+  },
+];
+
+function renderOnlineToolsGrid() {
+  const host = document.getElementById("office-online-tools-grid");
+  if (!host) return;
+  host.innerHTML = ONLINE_TOOL_CATEGORIES.map(
+    (cat) => `
+      <div style="margin-bottom:10px;">
+        <div style="font-size:12px;font-weight:600;margin-bottom:6px;color:var(--muted);">${escapeHtml(t(cat.titleKey))}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:8px;">
+          ${cat.tools
+            .map(
+              (tool) => `
+                <button type="button" class="btn btn-sm office-web-btn" data-url="${escapeHtml(tool.url)}" data-pattern="${escapeHtml(tool.pattern)}" style="display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:8px 10px;height:auto;gap:3px;">
+                  <strong style="font-size:12px;">${tool.icon} ${escapeHtml(tool.name)}</strong>
+                  <span style="font-size:11px;color:var(--muted);white-space:normal;line-height:1.35;">${escapeHtml(t(tool.descKey))}</span>
+                </button>`
+            )
+            .join("")}
+        </div>
+      </div>`
+  ).join("");
+
+  host.querySelectorAll(".office-web-btn").forEach((btn) => {
+    btn.addEventListener("click", () => openInWebOffice(btn.dataset.url, btn.dataset.pattern));
+  });
+}
+
 async function openInWebOffice(url, domainPattern) {
   try {
     const parsed = new URL(url);
@@ -111,12 +180,7 @@ export function initOfficeModule() {
 
         <div class="monitor-card">
           <h4 style="margin-top:0;" data-i18n="officeTabWeb">${t("officeTabWeb")}</h4>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn btn-sm office-web-btn" data-url="https://docs.google.com" data-pattern="*.google.com" type="button">Google Docs</button>
-            <button class="btn btn-sm office-web-btn" data-url="https://sheets.google.com" data-pattern="*.google.com" type="button">Google Sheets</button>
-            <button class="btn btn-sm office-web-btn" data-url="https://www.office.com" data-pattern="*.office.com" type="button">Microsoft 365</button>
-            <button class="btn btn-sm office-web-btn" data-url="https://cryptpad.fr" data-pattern="*.cryptpad.fr" type="button">CryptPad</button>
-          </div>
+          <div id="office-online-tools-grid"></div>
         </div>
       </div>
 
@@ -135,11 +199,10 @@ export function initOfficeModule() {
   });
 
   document.getElementById("btn-office-start")?.addEventListener("click", () => runOfficeAction("start"));
-  document.querySelectorAll(".office-web-btn").forEach((btn) => {
-    btn.addEventListener("click", () => openInWebOffice(btn.dataset.url, btn.dataset.pattern));
-  });
+  renderOnlineToolsGrid();
 
   runtime.onLanguageChange.push(() => {
+    renderOnlineToolsGrid();
     if (document.getElementById("win-office")?.style.display !== "none") {
       loadOfficeStatus(false);
     }
