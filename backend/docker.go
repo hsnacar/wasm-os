@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -26,6 +27,11 @@ func canManageDocker(r *http.Request) (installed bool, canManage bool) {
 	}
 	if isEffectiveSuperUser(r) {
 		return true, true
+	}
+	if runtime.GOOS == "darwin" {
+		if _, err := runCmdOut(2*time.Second, "docker", "ps", "-q"); err == nil {
+			return true, true
+		}
 	}
 	eff := resolveEffectiveUser(r)
 	for _, g := range getUserGroups(eff) {
