@@ -134,6 +134,20 @@ func discoverGitRepos(baseDir string) []string {
 	return repos
 }
 
+func resolveGitRepoPath(r *http.Request, rawPath string) (string, error) {
+	baseRoot, err := safePathForReq(r, "")
+	if err != nil {
+		return "", err
+	}
+	cleaned := filepath.Clean(strings.TrimSpace(rawPath))
+	if filepath.IsAbs(cleaned) {
+		if cleaned == baseRoot || baseRoot == "/" || strings.HasPrefix(cleaned, baseRoot+string(os.PathSeparator)) {
+			return cleaned, nil
+		}
+	}
+	return safePathForReq(r, rawPath)
+}
+
 func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	if _, err := exec.LookPath("git"); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"gitInstalled": false, "repos": []string{}})
@@ -141,9 +155,13 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	baseDir := workspaceRoot
+	baseDir, err := safePathForReq(r, "")
+	if err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if reqPath != "" {
-		resolved, err := safePathForReq(r, reqPath)
+		resolved, err := resolveGitRepoPath(r, reqPath)
 		if err != nil {
 			writeErr(w, http.StatusForbidden, err.Error())
 			return
@@ -151,7 +169,10 @@ func handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		baseDir = resolved
 	}
 
-	repos := discoverGitRepos(workspaceRoot)
+	repos := discoverGitRepos(baseDir)
+	if len(repos) == 0 && baseDir != workspaceRoot {
+		repos = discoverGitRepos(workspaceRoot)
+	}
 	topOut, err := runCmdOut(4*time.Second, "git", "-C", baseDir, "rev-parse", "--show-toplevel")
 	if err != nil && reqPath == "" && len(repos) > 0 {
 		baseDir = repos[0]
@@ -211,7 +232,7 @@ func handleGitDiff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "path required")
 		return
 	}
-	repoRoot, err := safePathForReq(r, reqPath)
+	repoRoot, err := resolveGitRepoPath(r, reqPath)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
@@ -266,7 +287,7 @@ func handleGitAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	repoRoot, err := safePathForReq(r, req.Path)
+	repoRoot, err := resolveGitRepoPath(r, req.Path)
 	if err != nil {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return

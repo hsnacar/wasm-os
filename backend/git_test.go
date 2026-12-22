@@ -98,4 +98,12 @@ func TestGitHandlersEndToEnd(t *testing.T) {
 	if dw.Code != http.StatusOK || !bytes.Contains(dw.Body.Bytes(), []byte("+hello world")) {
 		t.Fatalf("unexpected git diff (%d): %s", dw.Code, dw.Body.String())
 	}
+
+	// Also verify absolute repoRoot path does NOT double-prefix baseRoot
+	absReq := httptest.NewRequest(http.MethodGet, "/api/git/diff?path="+repoDir+"&file=README.md", nil)
+	aw := httptest.NewRecorder()
+	handleGitDiff(aw, absReq)
+	if aw.Code != http.StatusOK || !bytes.Contains(aw.Body.Bytes(), []byte("+hello world")) {
+		t.Fatalf("unexpected git diff with absolute path (%d): %s", aw.Code, aw.Body.String())
+	}
 }
