@@ -7,6 +7,9 @@ import { apiUrl } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
 import { openWindow } from "../../core/windowManager.js";
 import { inspectFile } from "../inspector/inspector.js";
+import { openOfficeFile } from "../office/office.js";
+
+const OFFICE_EXTS = new Set(["csv", "tsv", "xlsx", "docx"]);
 
 const IMG_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
 const AUDIO_EXTS = new Set(["mp3", "wav", "ogg", "m4a", "flac", "aac"]);
@@ -72,7 +75,9 @@ export function initMediaModule() {
 
 export function openFileByType(path) {
   const ext = (path.split(".").pop() || "").toLowerCase();
-  if (IMG_EXTS.has(ext) || AUDIO_EXTS.has(ext) || VIDEO_EXTS.has(ext) || PDF_EXTS.has(ext)) {
+  if (OFFICE_EXTS.has(ext)) {
+    openOfficeFile(path);
+  } else if (IMG_EXTS.has(ext) || AUDIO_EXTS.has(ext) || VIDEO_EXTS.has(ext) || PDF_EXTS.has(ext)) {
     openMediaPreview(path, ext);
   } else {
     inspectFile(path);

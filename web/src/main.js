@@ -27,6 +27,7 @@ import { initAIModule } from "./modules/ai/ai.js";
 import { initFail2banModule } from "./modules/fail2ban/fail2ban.js";
 import { initMailModule } from "./modules/mail/mail.js";
 import { initK8sModule } from "./modules/k8s/k8s.js";
+import { initOfficeModule } from "./modules/office/office.js";
 
 // Portable profile API (kept for export/import readiness)
 window.WasmOSProfile = {
@@ -69,6 +70,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initFail2banModule();
   initMailModule();
   initK8sModule();
+  initOfficeModule();
   initDesktopModule();
   initProjectsModule();
 

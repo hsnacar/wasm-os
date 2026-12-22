@@ -65,7 +65,7 @@ async function run() {
   assert("API /api/term/exec", term.status === 200 && term.data.stdout.includes("Linux"));
 
   const mcp = await jsonReq("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
-  assert("API /mcp tools/list (39 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 39);
+  assert("API /mcp tools/list (41 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 41);
 
   const proxy22 = await fetch(`${BASE}/proxy/22/`);
   assert("Security: /proxy/22/ blocked", proxy22.status === 400);
@@ -315,6 +315,8 @@ async function run() {
   const k8sRes = await jsonReq("/api/k8s/status");
   const k8sJs = await (await fetch(`${BASE}/src/modules/k8s/k8s.js`)).text();
   assert("API /api/k8s/status & Kubernetes Window UI", k8sRes.status === 200 && typeof k8sRes.data.installed === "boolean" && html.includes("win-k8s") && k8sJs.includes("checkK8sAvailability"));
+  const officeJs = await (await fetch(`${BASE}/src/modules/office/office.js`)).text();
+  assert("UI Office Suite (Web Office + Sheet + Doc)", html.includes("win-office") && officeJs.includes("initOfficeModule") && officeJs.includes("/api/office/save"));
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);
