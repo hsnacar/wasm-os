@@ -65,7 +65,7 @@ async function run() {
   assert("API /api/term/exec", term.status === 200 && term.data.stdout.includes("Linux"));
 
   const mcp = await jsonReq("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
-  assert("API /mcp tools/list (40 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 40);
+  assert("API /mcp tools/list (42 tools)", mcp.status === 200 && mcp.data.result?.tools?.length === 42);
 
   const proxy22 = await fetch(`${BASE}/proxy/22/`);
   assert("Security: /proxy/22/ blocked", proxy22.status === 400);
@@ -318,6 +318,9 @@ async function run() {
   const officeRes = await jsonReq("/api/office/status");
   const officeJs = await (await fetch(`${BASE}/src/modules/office/office.js`)).text();
   assert("API /api/office/status & LibreOffice Docker UI", officeRes.status === 200 && typeof officeRes.data.dockerInstalled === "boolean" && html.includes("win-office") && officeJs.includes("loadOfficeStatus") && officeJs.includes("office-libre-frame"));
+  const gitRes = await jsonReq("/api/git/status");
+  const gitJs = await (await fetch(`${BASE}/src/modules/git/git.js`)).text();
+  assert("API /api/git/status & Git/GitHub Window UI", gitRes.status === 200 && typeof gitRes.data.gitInstalled === "boolean" && html.includes("win-git") && gitJs.includes("loadGitStatus"));
 
   console.log(`\nSUMMARY: ${passed}/${passed + failed} passed`);
   if (failed > 0) process.exit(1);

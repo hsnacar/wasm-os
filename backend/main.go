@@ -2610,6 +2610,23 @@ func getMCPToolDefinitions() []map[string]any {
 				"description": "Get LibreOffice Docker container status (installed, running, port, docsDir)",
 				"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 			},
+			{
+				"name":        "git_status",
+				"description": "Inspect a Git repository status, branch, changed files, and recent commits",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string", "description": "Repository path (optional)"}},
+				},
+			},
+			{
+				"name":        "git_pull",
+				"description": "Pull latest changes from origin in a Git repository",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"path": map[string]any{"type": "string", "description": "Repository path"}},
+					"required":   []string{"path"},
+				},
+			},
 		}
 }
 
@@ -2822,6 +2839,16 @@ func dispatchMCPToolForReq(origReq *http.Request, name string, args map[string]a
 		return callHandlerForMCPReq(origReq, handleK8sAction, http.MethodPost, "/api/k8s/action", string(bodyBytes))
 	case "office_status":
 		return callHandlerForMCPReq(origReq, handleOfficeStatus, http.MethodGet, "/api/office/status", "")
+	case "git_status":
+		p := strArg("path")
+		q := ""
+		if p != "" {
+			q = "?path=" + url.QueryEscape(p)
+		}
+		return callHandlerForMCPReq(origReq, handleGitStatus, http.MethodGet, "/api/git/status"+q, "")
+	case "git_pull":
+		bodyBytes, _ := json.Marshal(map[string]any{"action": "pull", "path": strArg("path")})
+		return callHandlerForMCPReq(origReq, handleGitAction, http.MethodPost, "/api/git/action", string(bodyBytes))
 	default:
 		return "Unknown tool: " + name, true
 	}
@@ -4025,6 +4052,10 @@ func main() {
 	mux.HandleFunc("/api/k8s/logs", handleK8sLogs)
 	mux.HandleFunc("/api/office/status", handleOfficeStatus)
 	mux.HandleFunc("/api/office/action", handleOfficeAction)
+	mux.HandleFunc("/api/git/status", handleGitStatus)
+	mux.HandleFunc("/api/git/diff", handleGitDiff)
+	mux.HandleFunc("/api/git/action", handleGitAction)
+	mux.HandleFunc("/api/git/github", handleGitHubInfo)
 	mux.HandleFunc("/api/nginx/status", handleNginxStatus)
 	mux.HandleFunc("/api/nginx/site", handleNginxSite)
 	mux.HandleFunc("/api/nginx/save", handleNginxSave)
