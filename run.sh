@@ -80,7 +80,7 @@ if [[ "$WITH_LOCAL" == true ]]; then
   (cd "$ROOT_DIR" && docker compose up -d $BUILD_FLAG)
 fi
 
-# 4. In VPS-only mode, run lightweight native Mac WasmOS on 127.0.0.1:8080 (zero Docker/Colima)
+# 4. In VPS-only mode, run lightweight native Mac WasmOS on 127.0.0.1:17420 (zero Docker/Colima)
 if [[ "$WITH_LOCAL" == false && "$WITH_VPS" == true ]]; then
   if [[ ! -x "$ROOT_DIR/backend/server-mac" ]]; then
     echo "Building native Mac WasmOS gateway..."
@@ -90,16 +90,16 @@ if [[ "$WITH_LOCAL" == false && "$WITH_VPS" == true ]]; then
     echo "Building Linux agent binary for VPS auto-deploy..."
     (cd "$ROOT_DIR/backend" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o server-linux .)
   fi
-  if ! lsof -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "Starting native Mac WasmOS on http://localhost:8080 (zero Docker)..."
+  if ! lsof -iTCP:17420 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "Starting native Mac WasmOS on http://localhost:17420 (zero Docker)..."
     WORKSPACE_DIR="$HOME" \
     WEB_DIR="$ROOT_DIR/web" \
-    BIND_ADDR="127.0.0.1:8080" \
+    BIND_ADDR="127.0.0.1:17420" \
     PROFILE_FILE="$ROOT_DIR/.wasmos-profile.json" \
     WASMOS_LINUX_BIN="$ROOT_DIR/backend/server-linux" \
     nohup "$ROOT_DIR/backend/server-mac" >"$NATIVE_LOG" 2>&1 </dev/null & echo $! >"$NATIVE_PID_FILE"
   else
-    echo "Native WasmOS already listening on http://localhost:8080."
+    echo "Native WasmOS already listening on http://localhost:17420."
   fi
 fi
 
@@ -123,7 +123,7 @@ fi
 
 echo ""
 echo "WasmOS is ready:"
-echo "  Local UI : http://localhost:8080"
+echo "  Local UI : http://localhost:17420"
 echo "  Downloads: http://127.0.0.1:9091 (Mac ~/Downloads bridge)"
 if [[ "$WITH_VPS" == true ]]; then
   echo "  VPS UI   : http://localhost:${VPS_TUNNEL_PORT}"

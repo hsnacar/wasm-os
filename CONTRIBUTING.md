@@ -7,9 +7,9 @@ Contributions, bug reports, and feature ideas are welcome!
 1. Clone the repository and start the Go backend:
    ```bash
    cd backend
-   BIND_ADDR=127.0.0.1:8080 WORKSPACE_DIR=$HOME WEB_DIR=../web go run .
+   BIND_ADDR=127.0.0.1:17420 WORKSPACE_DIR=$HOME WEB_DIR=../web go run .
    ```
-2. Open `http://127.0.0.1:8080` in your browser.
+2. Open `http://127.0.0.1:17420` in your browser.
 
 ## Before Submitting a Pull Request
 

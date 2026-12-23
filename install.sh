@@ -56,5 +56,5 @@ else
   echo ""
   echo "WasmOS installed in ${INSTALL_DIR}."
   echo "Run locally (loopback only):"
-  echo "  BIND_ADDR=127.0.0.1:8080 WORKSPACE_DIR=\$HOME WEB_DIR=${INSTALL_DIR}/web ${INSTALL_DIR}/server"
+  echo "  BIND_ADDR=127.0.0.1:17420 WORKSPACE_DIR=\$HOME WEB_DIR=${INSTALL_DIR}/web ${INSTALL_DIR}/server"
 fi

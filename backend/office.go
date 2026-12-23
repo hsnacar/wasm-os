@@ -29,8 +29,8 @@ func validateOfficePort(p int) (int, error) {
 	if p == 0 {
 		return officeDefaultPort, nil
 	}
-	if p < 1024 || p > 65535 || p == 8080 || p == 18080 {
-		return 0, fmt.Errorf("invalid port %d (allowed: 1024-65535, excluding 8080/18080)", p)
+	if p < 1024 || p > 65535 || p == 17420 || p == 18080 || p == 8080 {
+		return 0, fmt.Errorf("invalid port %d (allowed: 1024-65535, excluding 17420/18080/8080)", p)
 	}
 	return p, nil
 }

@@ -204,7 +204,7 @@ export async function navigateInternalBrowser(rawInput) {
     return;
   }
   const port = Number(match[1]);
-  if (port < 1 || port > 65535 || port === 8080 || port === 22) {
+  if (port < 1 || port > 65535 || port === 17420 || port === 22) {
     alertEl.textContent = t("restrictedPort");
     alertEl.style.display = "block";
     return;

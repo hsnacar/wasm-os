@@ -12,7 +12,7 @@
 
 By design, WasmOS **binds strictly to loopback (`127.0.0.1`)** by default and is **never meant to be exposed directly to the public internet**.
 
-- **Local Machine:** Runs on `127.0.0.1:8080`.
+- **Local Machine:** Runs on `127.0.0.1:17420`.
 - **Remote VPS:** Runs as a `systemd` service (`wasmos.service`) bound to `127.0.0.1:18080`.
 - **Access:** Always connect through an encrypted **SSH tunnel** (either using WasmOS's built-in SSH deploy & in-memory tunnel or `ssh -N -L 9090:127.0.0.1:18080 user@vps`).
 
@@ -37,7 +37,7 @@ ssh -N -L 9090:127.0.0.1:18080 user@YOUR_VPS_IP
 
 ```bash
 docker compose up --build
-# Open http://127.0.0.1:8080
+# Open http://127.0.0.1:17420
 ```
 
 ### 3. Build from Source
@@ -47,7 +47,7 @@ Requirements: **Go 1.22+**
 ```bash
 cd backend
 go build -o server .
-BIND_ADDR=127.0.0.1:8080 WORKSPACE_DIR=$HOME WEB_DIR=../web ./server
+BIND_ADDR=127.0.0.1:17420 WORKSPACE_DIR=$HOME WEB_DIR=../web ./server
 ```
 
 ---

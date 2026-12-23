@@ -1687,7 +1687,7 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.TrimPrefix(r.URL.Path, "/proxy/")
 	parts := strings.SplitN(trimmed, "/", 2)
 	port, err := strconv.Atoi(parts[0])
-	if err != nil || port < 1 || port > 65535 || port == 8080 || port == 22 {
+	if err != nil || port < 1 || port > 65535 || port == 17420 || port == 18080 || port == 22 {
 		writeErr(w, http.StatusBadRequest, "invalid or restricted target port")
 		return
 	}
@@ -1722,7 +1722,7 @@ func handleProxy(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		// Allow local WasmOS origins (e.g. localhost:8080 framing localhost:9090/proxy/3040)
+		// Allow local WasmOS origins (e.g. localhost:17420 framing localhost:9090/proxy/3040)
 		resp.Header.Del("X-Frame-Options")
 		resp.Header.Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'self' http://localhost:* http://127.0.0.1:*;")
 		resp.Header.Set("X-Content-Type-Options", "nosniff")
@@ -4126,7 +4126,7 @@ func main() {
 
 	addr := os.Getenv("BIND_ADDR")
 	if addr == "" {
-		addr = "127.0.0.1:8080"
+		addr = "127.0.0.1:17420"
 	}
 	if host, _, err := net.SplitHostPort(addr); err == nil {
 		if host != "127.0.0.1" && host != "localhost" && host != "::1" {

@@ -15,7 +15,7 @@ var downloadsDir string
 
 func cors(w http.ResponseWriter, r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	if origin == "http://localhost:9090" || origin == "http://localhost:8080" || origin == "http://127.0.0.1:9090" || origin == "http://127.0.0.1:8080" {
+	if origin == "http://localhost:9090" || origin == "http://localhost:17420" || origin == "http://127.0.0.1:9090" || origin == "http://127.0.0.1:17420" || origin == "http://localhost:8080" || origin == "http://127.0.0.1:8080" {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

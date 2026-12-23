@@ -1,4 +1,4 @@
-const BASE = process.env.WASMOS_URL || "http://localhost:8080";
+const BASE = process.env.WASMOS_URL || "http://localhost:17420";
 const TEST_DB_PATH = process.env.WASMOS_TEST_DB || `/tmp/wasmos-ui-test-${Date.now()}.db`;
 let passed = 0;
 let failed = 0;
