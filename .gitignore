@@ -1,5 +1,11 @@
 backend/server-linux
-test-vps/sshd-linux
 backend/server-mac
+backend/server
+test-vps/sshd-linux
 .wasmos-profile.json
+profiles.json
 *.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store

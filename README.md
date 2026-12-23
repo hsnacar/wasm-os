@@ -1,77 +1,95 @@
-# WasmOS — Multi-VPS Linux Desktop & Server Control Plane
+# WasmOS
 
-**WasmOS** is a lightweight, browser-based desktop environment powered by **Go**, **WebAssembly (Rust)**, and **SSH**, designed to manage local containers and multiple remote Linux VPS servers from a single unified OS-style interface — without opening public management ports.
+**A free, open-source visual desktop environment for managing Linux servers over SSH tunnels.**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**WasmOS** brings a clean, browser-based desktop OS to Linux server administration without hiding or replacing the Linux kernel's native user, group, permission, and service model.
 
 ---
 
-## Key Features
+## Security Model: SSH-Tunnel Only
 
-- **Multi-VPS Management over Zero-Port SSH Proxy**
-  - Add multiple Remote VPS servers in **Control Panel → Accounts & VPS** (with optional PIN lock).
-  - Guided one-click **Deploy Agent & Connect** over SSH (supports password, private key, or local `~/.ssh/id_ed25519` / `id_rsa`).
-  - In-memory SSH reverse proxy (`/vps-tunnel/<key>/`) with automatic keepalives and per-account open-window sessions.
-  - Optional remote agent uninstall when deleting a server account.
-- **File Manager & Code Inspector**
-  - Multi-window file browser with List / Grid / Norton Commander dual-pane mode, recursive search, Zip/Unzip, `chmod`, rename, upload/download.
-  - **CodeMirror 5** editor with syntax highlighting, **Prettier** code formatting, **Marked + Highlight.js** Markdown preview, diff viewer, and **Wasm** hex/SHA-256 inspection.
-  - **Media Viewer** with HTML5 audio/video, image preview, and **PDF.js** viewer.
-- **Full PTY Terminal (`xterm.js`)**
-  - Real interactive WebSocket PTY shell (`zsh`/`bash`) with multi-tab support and quick-command pills.
-- **Database Explorer (`Tabulator`)**
-  - Connect to **PostgreSQL**, **MongoDB**, **Redis**, and **SQLite** (including `:memory:`).
-  - Browse schemas/tables/collections/keys, run SQL or MongoDB (`find`, `aggregate`, `count`, `insertOne`, `deleteOne`) queries, filter/sort results, and export CSV/JSON.
-- **System Administration Apps**
-  - **System Monitor**: Live CPU, RAM, Disk, processes, systemd services, Docker containers, and open ports.
-  - **UFW Firewall**, **Nginx**, and **Apache2** managers (auto-shown only on hosts where installed): routes/VirtualHosts, config syntax testing, reload, and live logs.
-  - **Apps & Package Manager** (`apt` / `apk`), **Log Viewer**, and **Disk Cleaner**.
-- **Internal Browser & Control Panel**
-  - Preview local/remote server ports (`localhost:<port>`), responsive device presets, **Eruda DevTools**, JSON tree viewer, and Control Panel domain allowlist (`/proxy-ext`).
-- **Built-in MCP Server (`/mcp`)**
-  - Expose 16 read-only/diagnostic tools over Model Context Protocol for AI agents.
+By design, WasmOS **binds strictly to loopback (`127.0.0.1`)** by default and is **never meant to be exposed directly to the public internet**.
+
+- **Local Machine:** Runs on `127.0.0.1:8080`.
+- **Remote VPS:** Runs as a `systemd` service (`wasmos.service`) bound to `127.0.0.1:18080`.
+- **Access:** Always connect through an encrypted **SSH tunnel** (either using WasmOS's built-in SSH deploy & in-memory tunnel or `ssh -N -L 9090:127.0.0.1:18080 user@vps`).
 
 ---
 
 ## Quick Start
 
-### 1. Native Lightweight Mode (Zero Docker, ~15 MB RAM)
-
-Requires **Go 1.22+** (or 1.26+ for full DB drivers):
+### 1. One-Line Install (Linux / macOS)
 
 ```bash
-git clone https://github.com/hsnacar/wasm-os.git
-cd wasm-os
-./run.sh --vps
+curl -fsSL https://raw.githubusercontent.com/hsnacar/wasm-os/dev/install.sh | bash
 ```
 
-Open **`http://localhost:8080`** in your browser. Use **Control Panel → Accounts & VPS** to add your remote Linux servers.
-
-### 2. Docker Mode
+On Linux with `systemd`, this installs `wasmos.service` bound to `127.0.0.1:18080`. Access it from your workstation via SSH tunnel:
 
 ```bash
-docker compose up --build -d
+ssh -N -L 9090:127.0.0.1:18080 user@YOUR_VPS_IP
+# Open http://127.0.0.1:9090
 ```
 
-Open **`http://localhost:8080`** in your browser.
+### 2. Try Locally with Docker
+
+```bash
+docker compose up --build
+# Open http://127.0.0.1:8080
+```
+
+### 3. Build from Source
+
+Requirements: **Go 1.22+**
+
+```bash
+cd backend
+go build -o server .
+BIND_ADDR=127.0.0.1:8080 WORKSPACE_DIR=$HOME WEB_DIR=../web ./server
+```
 
 ---
 
-## Security Model
+## Features
 
-- Remote VPS agents bind strictly to **`127.0.0.1:18080`** — no public ports are exposed on your servers.
-- All communication with remote VPS servers travels through encrypted SSH tunnels (`golang.org/x/crypto/ssh`).
-- Account lists and project shortcuts stay on your local machine and are **never** synced to remote VPS `profile.json` files.
-- Internal Browser blocks external websites by default unless explicitly allowlisted in Control Panel.
+- **Multi-VPS & Linux-Native Isolation:** Pre-desktop connection manager backed by local SQLite (`wasmos.db`), real Linux user/group management (`sudo` & `wheel` aware), quotas, `chmod` / `chown`, and POSIX ACLs.
+- **File Explorer & Rust/WebAssembly Inspector:** Dual-pane (NC) mode, zip/unzip, recursive search, Disk Cleaner, code editor, and in-browser Wasm hex/SHA-256 inspection.
+- **System Monitor & Docker:** Live CPU/RAM/disk/inode metrics, process manager, systemd services, and Docker container lifecycle & logs.
+- **Adaptive Service Panels:** Automatically shown when installed & authorized:
+  - **UFW Firewall** (rules + IP-masked logs)
+  - **Fail2ban** (jails, ban/unban, IP masking, 1-click install & `jail.local` wizard)
+  - **Nginx & Apache2 / `httpd`** (sites, config editor with `nginx -t` / `apache2ctl -t` / `httpd -t` validation)
+  - **Mail Server** (`postfix` / `dovecot` queue & logs)
+  - **Kubernetes** (`kubectl` nodes, deployments, pods, namespace filter, logs, scale/restart)
+  - **Apps / Package Manager** (`apt`, `dnf`, `pacman`, `apk`)
+- **Cron Manager & Guarded Terminal:** Visual crontab manager and shell terminal with destructive-command blocking and a configurable sudo allowlist.
+- **Git / GitHub Window:** Auto-detected repositories, colored diff viewer, stage & commit, branch switcher, commit history, GitHub PR/Issue summary, and `git clone`.
+- **Office & Online Tools:** Launch full visual **LibreOffice** inside a local Docker container (`lscr.io/linuxserver/libreoffice`) or open 20 categorized browser-based editors (Figma, Penpot, Photopea, Excalidraw, Draw.io, VS Code Web, Hoppscotch, etc.) via a domain-allowlisted internal browser.
+- **AI Assistant (42 MCP Tools):** Connect any OpenAI-compatible or NVIDIA AI API key with persistent per-account chat history and 42 native MCP tools.
+- **Themes & Localization:** Dark Glass & High-Contrast Monochrome themes; full **English / Turkish** UI.
+
+---
+
+## Supported Distributions
+
+Tested on **Ubuntu**, **Debian**, **Fedora**, **Arch / Manjaro**, and **Alpine Linux** (and macOS as a local workstation).
 
 ---
 
 ## Testing
 
 ```bash
-node tests/ui-test.mjs
+# Go unit & handler tests
+cd backend && go test -v ./...
+
+# JS syntax check
+find web/src -name "*.js" -print0 | xargs -0 -n1 node --check
 ```
 
 ---
 
 ## License
 
-[MIT](LICENSE)
+Released under the [MIT License](LICENSE).

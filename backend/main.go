@@ -4126,7 +4126,12 @@ func main() {
 
 	addr := os.Getenv("BIND_ADDR")
 	if addr == "" {
-		addr = ":8080"
+		addr = "127.0.0.1:8080"
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			log.Printf("WARNING: BIND_ADDR=%s exposes WasmOS beyond loopback. Use 127.0.0.1 with an SSH tunnel for secure access.", addr)
+		}
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
