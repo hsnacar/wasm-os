@@ -25,10 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
-	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
 )
 
@@ -141,18 +139,6 @@ func readMemInfo() (usedMB float64, totalMB float64, pct float64) {
 	}
 	usedKB := totalKB - availKB
 	return float64(usedKB) / 1024.0, float64(totalKB) / 1024.0, (float64(usedKB) / float64(totalKB)) * 100.0
-}
-
-func readDiskInfo(path string) (usedGB float64, totalGB float64, pct float64) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil || st.Blocks == 0 {
-		return 0, 0, 0
-	}
-	totalBytes := float64(st.Blocks) * float64(st.Bsize)
-	availBytes := float64(st.Bavail) * float64(st.Bsize)
-	usedBytes := totalBytes - availBytes
-	gb := 1024.0 * 1024.0 * 1024.0
-	return usedBytes / gb, totalBytes / gb, (usedBytes / totalBytes) * 100.0
 }
 
 func handleMetrics(w http.ResponseWriter, r *http.Request) {
@@ -552,28 +538,28 @@ print(json.dumps(out))`
 		perm := info.Mode().Perm()
 		owner := "-"
 		group := "-"
-		if st, ok := info.Sys().(*syscall.Stat_t); ok {
-			if cached, exists := uidCache[st.Uid]; exists {
+		if stUid, stGid, ok := statUidGid(info); ok {
+			if cached, exists := uidCache[stUid]; exists {
 				owner = cached
 			} else {
-				uidStr := strconv.FormatUint(uint64(st.Uid), 10)
+				uidStr := strconv.FormatUint(uint64(stUid), 10)
 				if u, err := user.LookupId(uidStr); err == nil && u.Username != "" {
 					owner = u.Username
 				} else {
 					owner = uidStr
 				}
-				uidCache[st.Uid] = owner
+				uidCache[stUid] = owner
 			}
-			if cachedG, exists := gidCache[st.Gid]; exists {
+			if cachedG, exists := gidCache[stGid]; exists {
 				group = cachedG
 			} else {
-				gidStr := strconv.FormatUint(uint64(st.Gid), 10)
+				gidStr := strconv.FormatUint(uint64(stGid), 10)
 				if g, err := user.LookupGroupId(gidStr); err == nil && g.Name != "" {
 					group = g.Name
 				} else {
 					group = gidStr
 				}
-				gidCache[st.Gid] = group
+				gidCache[stGid] = group
 			}
 		}
 		writable := isSuper || (owner == effUser && (perm&0200 != 0)) || (effGroups[group] && (perm&0020 != 0)) || (perm&0002 != 0)
@@ -649,17 +635,17 @@ func handleFind(w http.ResponseWriter, r *http.Request) {
 		}
 		perm := info.Mode().Perm()
 		owner := "-"
-		if st, ok := info.Sys().(*syscall.Stat_t); ok {
-			if cached, exists := uidCache[st.Uid]; exists {
+		if stUid, _, ok := statUidGid(info); ok {
+			if cached, exists := uidCache[stUid]; exists {
 				owner = cached
 			} else {
-				uidStr := strconv.FormatUint(uint64(st.Uid), 10)
+				uidStr := strconv.FormatUint(uint64(stUid), 10)
 				if u, err := user.LookupId(uidStr); err == nil && u.Username != "" {
 					owner = u.Username
 				} else {
 					owner = uidStr
 				}
-				uidCache[st.Uid] = owner
+				uidCache[stUid] = owner
 			}
 		}
 		relPath, _ := filepath.Rel(workspaceRoot, p)
@@ -700,16 +686,16 @@ func canUserWritePath(r *http.Request, target string) bool {
 		}
 		info = parentInfo
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
+	stUid, stGid, ok := statUidGid(info)
 	if !ok {
 		return true
 	}
 	perm := info.Mode().Perm()
 	uInfo, uok := lookupUserInfo(effUser)
-	if uok && int(st.Uid) == uInfo.UID && (perm&0200 != 0) {
+	if uok && int(stUid) == uInfo.UID && (perm&0200 != 0) {
 		return true
 	}
-	if g, gerr := user.LookupGroupId(strconv.FormatUint(uint64(st.Gid), 10)); gerr == nil {
+	if g, gerr := user.LookupGroupId(strconv.FormatUint(uint64(stGid), 10)); gerr == nil {
 		for _, ug := range getUserGroups(effUser) {
 			if ug == g.Name && (perm&0020 != 0) {
 				return true
@@ -734,8 +720,8 @@ func applyCreatedOwnership(r *http.Request, target string, isDir bool) {
 	gid := uInfo.GID
 	parentInfo, perr := os.Stat(filepath.Dir(target))
 	if perr == nil && (parentInfo.Mode()&os.ModeSetgid != 0) {
-		if pst, ok := parentInfo.Sys().(*syscall.Stat_t); ok {
-			gid = int(pst.Gid)
+		if _, pGid, ok := statUidGid(parentInfo); ok {
+			gid = int(pGid)
 			if isDir {
 				_ = os.Chmod(target, 02770)
 			} else {
@@ -1803,12 +1789,7 @@ func execInWorkspace(r *http.Request, cwdRel string, command string) (stdout str
 				homeEnv = info.Home
 			}
 			if os.Geteuid() == 0 && !isEffectiveSuperUser(r) {
-				cmd.SysProcAttr = &syscall.SysProcAttr{
-					Credential: &syscall.Credential{
-						Uid: uint32(info.UID),
-						Gid: uint32(info.GID),
-					},
-				}
+				setCmdCredential(cmd, info.UID, info.GID)
 			}
 		}
 	}
@@ -2150,7 +2131,7 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 		"PS1="+ps1,
 	)
 
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 80, Rows: 24})
+	ptmx, err := startTermPTY(cmd, 80, 24)
 	if err != nil {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte("\r\nPTY start error: "+err.Error()+"\r\n"))
 		return
@@ -2200,7 +2181,7 @@ func handleTermWS(w http.ResponseWriter, r *http.Request) {
 				Rows uint16 `json:"rows"`
 			}
 			if json.Unmarshal(data, &ctrl) == nil && ctrl.Type == "resize" && ctrl.Cols > 0 && ctrl.Rows > 0 {
-				_ = pty.Setsize(ptmx, &pty.Winsize{Cols: ctrl.Cols, Rows: ctrl.Rows})
+				resizeTermPTY(ptmx, ctrl.Cols, ctrl.Rows)
 				continue
 			}
 		}

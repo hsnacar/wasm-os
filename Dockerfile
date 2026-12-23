@@ -1,4 +1,5 @@
-FROM golang:1.22-alpine AS builder
+FROM golang:alpine AS builder
+ENV GOTOOLCHAIN=auto
 WORKDIR /src
 COPY backend/go.mod backend/go.sum ./backend/
 RUN cd backend && go mod download

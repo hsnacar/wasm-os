@@ -47,6 +47,7 @@ jobs:
           GOOS=linux GOARCH=arm64 go build -o ../dist/wasmos-linux-arm64 .
           GOOS=darwin GOARCH=amd64 go build -o ../dist/wasmos-darwin-amd64 .
           GOOS=darwin GOARCH=arm64 go build -o ../dist/wasmos-darwin-arm64 .
+          GOOS=windows GOARCH=amd64 go build -o ../dist/wasmos-windows-amd64.exe .
 
       - name: Pack web bundle
         run: tar -czf dist/wasmos-web.tar.gz -C web .

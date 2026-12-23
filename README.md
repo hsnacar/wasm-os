@@ -18,32 +18,54 @@ By design, WasmOS **binds strictly to loopback (`127.0.0.1`)** by default and is
 
 ---
 
-## Quick Start
+## Quick Start (Step-by-Step)
 
-### 1. One-Line Install (Linux / macOS)
+### Option A — Recommended: Run on Your Workstation & Auto-Deploy to Any VPS
 
+#### Step 1: Install & Start WasmOS on Your Local Machine (Mac / Linux / Windows)
+- **Mac / Linux:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/hsnacar/wasm-os/dev/install.sh | bash
+  BIND_ADDR=127.0.0.1:17420 WORKSPACE_DIR=$HOME WEB_DIR=$HOME/wasmos/web $HOME/wasmos/server
+  ```
+- **Windows:** Download `wasmos-windows-amd64.exe` and `wasmos-web.tar.gz` from [Releases](../../releases/latest), extract `web/` next to the `.exe`, and run:
+  ```powershell
+  $env:BIND_ADDR="127.0.0.1:17420"; $env:WORKSPACE_DIR=$HOME; $env:WEB_DIR=".\web"; .\wasmos-windows-amd64.exe
+  ```
+Open **`http://127.0.0.1:17420`** in your browser.
+
+#### Step 2: Connect & Auto-Deploy to Your VPS
+1. On the **WasmOS — Select Connection** screen, click **`+ Add`** (`+ Ekle`).
+2. Enter your **VPS IP / Host**, **SSH Port** (`22`), **SSH User** (`ubuntu`, `root`, etc.), and your **SSH Password** or **Private Key** *(leave blank if `~/.ssh/id_ed25519` is already authorized)*.
+3. Click **Deploy & Connect** — WasmOS automatically:
+   - Uploads the single Go agent to your VPS over SSH
+   - Configures `wasmos.service` (`systemd`, bound strictly to `127.0.0.1:18080`)
+   - Opens an encrypted SSH tunnel and launches your VPS desktop.
+
+#### Step 3: Manage Multiple Servers & Users
+- Use the top-right user menu to switch between Linux users on the same VPS (when superuser), or **Logout** to return to the connection screen and switch to another VPS.
+
+---
+
+### Option B — Manual VPS Install + SSH Tunnel
+If you prefer installing the agent directly on your VPS first:
 ```bash
+# 1. On your VPS:
 curl -fsSL https://raw.githubusercontent.com/hsnacar/wasm-os/dev/install.sh | bash
-```
 
-On Linux with `systemd`, this installs `wasmos.service` bound to `127.0.0.1:18080`. Access it from your workstation via SSH tunnel:
-
-```bash
+# 2. On your local machine (SSH tunnel):
 ssh -N -L 9090:127.0.0.1:18080 user@YOUR_VPS_IP
 # Open http://127.0.0.1:9090
 ```
 
-### 2. Try Locally with Docker
-
+### Option C — Try Locally with Docker
 ```bash
 docker compose up --build
 # Open http://127.0.0.1:17420
 ```
 
-### 3. Build from Source
-
-Requirements: **Go 1.22+**
-
+### Option D — Build from Source
+Requirements: **Go 1.26+**
 ```bash
 cd backend
 go build -o server .
