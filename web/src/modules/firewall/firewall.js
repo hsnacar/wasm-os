@@ -5,7 +5,7 @@ import { createOsWindow } from "../../components/OsWindow.js";
 import { createToolbar } from "../../components/Toolbar.js";
 import { apiUrl, apiJson } from "../../core/api.js";
 import { t } from "../../core/i18n.js";
-import { escapeHtml } from "../../core/state.js";
+import { escapeHtml, maskIPsInText } from "../../core/state.js";
 
 let currentUfwTab = "rules";
 let ufwLogsRaw = [];
@@ -192,7 +192,7 @@ function renderUfwLogs() {
     if (line.includes("BLOCK") || line.includes("DENY")) cls += " log-err";
     else if (line.includes("ALLOW")) cls += " log-warn";
     div.className = cls;
-    div.textContent = line;
+    div.textContent = maskIPsInText(line);
     out.appendChild(div);
   }
   out.scrollTop = out.scrollHeight;

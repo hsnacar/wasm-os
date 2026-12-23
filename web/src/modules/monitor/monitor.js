@@ -160,6 +160,7 @@ export async function loadSysInfo() {
     runtime.currentRootPath = info.root || "/";
     runtime.userGroups = info.groups || [];
     runtime.allowedDirs = info.allowedDirs || [];
+    runtime.fileManagers.forEach((fm) => fm.renderSidebar?.());
     if (pill) pill.textContent = `${info.distro} (${info.arch}) • ${runtime.currentUser}@${runtime.currentHostname}`;
     if (topUser) topUser.textContent = `${acc.name} (${runtime.currentUser})`;
     if (hudOs) hudOs.textContent = `${info.distro} (${info.arch})`;

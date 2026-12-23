@@ -42,9 +42,9 @@ export function createOsWindow({
   titlebar.dataset.drag = id;
   titlebar.innerHTML = `
     <div class="win-controls">
-      <button class="win-btn win-close" title="Kapat"></button>
-      <button class="win-btn win-min" title="Küçült"></button>
-      <button class="win-btn win-max" title="Büyüt"></button>
+      <button class="win-btn win-close" data-i18n-title="closeBtn" title="Kapat"></button>
+      <button class="win-btn win-min" data-i18n-title="minimizeBtn" title="Küçült"></button>
+      <button class="win-btn win-max" data-i18n-title="maximizeBtn" title="Büyüt"></button>
     </div>
     <div class="win-title"${titleId ? ` id="${titleId}"` : ""}></div>
     <div class="win-spacer"></div>

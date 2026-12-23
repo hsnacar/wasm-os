@@ -442,11 +442,44 @@ export function createFileManagerWindow(initialPath = "/") {
       const res = await fetch(apiUrl(`/api/list?path=${encodeURIComponent(state.path)}`), { headers: apiHeaders() });
       const data = await res.json();
       if (!res.ok) {
+        if (state.path !== "/") {
+          return state.load("/");
+        }
         tbody.innerHTML = `<tr><td colspan="4" class="empty">${data.error}</td></tr>`;
         return;
       }
       state.entries = data.entries || [];
       state.renderEntries();
+    },
+    renderSidebar() {
+      const aside = section.querySelector(".files-sidebar");
+      if (!aside) return;
+      const dirs = runtime.allowedDirs || [];
+      aside.innerHTML = `
+        <div class="sidebar-title">${t("locations")}</div>
+        <button class="side-item" data-nav="/">${SVG_FOLDER} ./</button>
+        ${
+          runtime.currentRootPath === "/"
+            ? `
+        <button class="side-item" data-nav="/home">${SVG_FOLDER} /home</button>
+        <button class="side-item" data-nav="/var">${SVG_FOLDER} /var</button>
+        <button class="side-item" data-nav="/etc">${SVG_FOLDER} /etc</button>
+        `
+            : ""
+        }
+        ${
+          dirs.length > 0
+            ? `<div class="sidebar-title" style="margin-top:10px;">${t("groupFoldersTitle")}</div>` +
+              dirs
+                .map((d) => `<button class="side-item" data-nav="${escapeHtml(d)}" title="${escapeHtml(d)}">👥 ${escapeHtml(d.split("/").filter(Boolean).pop() || d)}</button>`)
+                .join("")
+            : ""
+        }
+      `;
+      aside.onclick = (e) => {
+        const btn = e.target.closest(".side-item");
+        if (btn?.dataset.nav) state.load(btn.dataset.nav);
+      };
     },
     refresh() {
       section.querySelector(".fm-title-text").textContent = `${t("filesTitle")} #${state.num}`;
@@ -455,7 +488,7 @@ export function createFileManagerWindow(initialPath = "/") {
       section.querySelector(".fm-mkdir").textContent = t("newFolder");
       section.querySelector(".fm-touch").textContent = t("newFile");
       section.querySelector(".fm-new-win").textContent = t("newWindowShort");
-      section.querySelector(".sidebar-title").textContent = t("locations");
+      state.renderSidebar();
       section.querySelector(".th-name").textContent = `${t("colName")} ↕`;
       section.querySelector(".th-size").textContent = `${t("colSize")} ↕`;
       section.querySelector(".th-perms").textContent = `${t("colPerms")} ↕`;

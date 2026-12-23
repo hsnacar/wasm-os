@@ -1088,7 +1088,7 @@ async function switchLinuxUserOnCurrentServer(username) {
     await checkMailAvailability();
     await checkK8sAvailability();
   await checkApacheAvailability();
-  runtime.fileManagers.forEach((fm) => fm.refresh());
+  runtime.fileManagers.forEach((fm) => { fm.path = "/"; fm.refresh(); });
 
   const nextKey = `${acc.id}:${username}`;
   (accountWindowMemory.get(nextKey) || []).forEach((id) => openWindow(id));
@@ -1196,7 +1196,7 @@ async function applyAccountSwitch(acc) {
     await checkMailAvailability();
     await checkK8sAvailability();
   await checkApacheAvailability();
-  runtime.fileManagers.forEach((fm) => fm.refresh());
+  runtime.fileManagers.forEach((fm) => { fm.path = "/"; fm.refresh(); });
 
   if (loginSt) loginSt.textContent = "";
   const loginScreen = document.getElementById("os-login-screen");
