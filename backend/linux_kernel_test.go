@@ -10,8 +10,15 @@ import (
 )
 
 func TestChmodValidation(t *testing.T) {
+	oldWS := workspaceRoot
+	workspaceRoot = t.TempDir()
+	defer func() { workspaceRoot = oldWS }()
+
 	reqRoot := httptest.NewRequest(http.MethodGet, "/", nil)
-	rootDir := resolveUserRoot(reqRoot)
+	rootDir, err := safePathForReq(reqRoot, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	f, err := os.CreateTemp(rootDir, "wasmos_chmod_test_*")
 	if err != nil {
 		t.Fatal(err)

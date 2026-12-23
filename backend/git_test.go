@@ -37,6 +37,10 @@ func TestGitHandlersEndToEnd(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
+	oldWS := workspaceRoot
+	workspaceRoot = t.TempDir()
+	defer func() { workspaceRoot = oldWS }()
+
 	baseRoot, err := safePathForReq(httptest.NewRequest(http.MethodGet, "/", nil), "")
 	if err != nil {
 		t.Fatal(err)
